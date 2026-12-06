@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Literal, TypedDict
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 EXIT_OK = 0
 EXIT_FAILURE = 1
@@ -57,6 +58,7 @@ if __name__ != "__main__":
     try:
         from bookworm.catalog import fetch_catalog
         from bookworm.downloader import download_gme, is_official_source
+        from bookworm.types import Product
     finally:
         if _self is not None:
             sys.modules[__name__] = _self
@@ -64,6 +66,7 @@ if __name__ != "__main__":
 else:
     from bookworm.catalog import fetch_catalog
     from bookworm.downloader import download_gme, is_official_source
+    from bookworm.types import Product
 
 
 def _normalize_exit_code(code: object) -> int:
@@ -74,7 +77,7 @@ def _normalize_exit_code(code: object) -> int:
     return EXIT_FAILURE
 
 
-def _load_catalog() -> list:
+def _load_catalog() -> list[Product]:
     print("  Fetching product catalog from Ravensburger \u2026")
     print()
 
@@ -85,19 +88,44 @@ def _load_catalog() -> list:
         on_warning=lambda msg: print(f"\n  Warning: {msg}"),
     )
 
-    print(f"\r  Catalog loaded \u2014 {len(products)} audio files available.          ")
+    file_count = len({product["gme"] for product in products})
+    print(f"\r  Catalog loaded \u2014 {file_count} audio files available.          ")
     print()
     return products
 
 
-def _search(products: list, term: str) -> list:
+def _search(products: list[Product], term: str) -> list[Product]:
     term_lower = term.lower()
-    return [
-        product
-        for product in products
-        if term_lower in product["title"].lower()
-        or term_lower in product.get("number", "").lower()
+    matches: dict[str, Product] = {}
+    for product in products:
+        if term_lower in product["title"].lower() or term_lower in product.get("number", "").lower():
+            matches.setdefault(product["gme"], product)
+    return list(matches.values())
+
+
+def _result_labels(results: list[Product]) -> list[str]:
+    labels = [
+        f"{item['title']} ({item['number']})" if item["number"] else item["title"]
+        for item in results
     ]
+    label_counts = Counter(labels)
+    filenames = {
+        i: unquote(urlsplit(results[i]["gme"]).path.rsplit("/", 1)[-1])
+        for i, label in enumerate(labels) if label_counts[label] > 1
+    }
+    filename_counts = Counter((labels[i], name) for i, name in filenames.items())
+    for i, name in filenames.items():
+        label = labels[i]
+        url = results[i]["gme"]
+        if not is_official_source(url):
+            host = urlsplit(url).hostname or "Unknown host"
+            detail = f"{host} (unofficial link {i + 1})"
+        elif name and name.isprintable() and filename_counts[label, name] == 1:
+            detail = name
+        else:
+            detail = url
+        labels[i] = f"{label} \u2014 {detail}"
+    return labels
 
 
 def _prompt_query() -> QueryPromptResult:
@@ -128,11 +156,10 @@ def _parse_selection(selection: str, result_count: int) -> SelectionParseResult:
     return {"action": "selected", "index": index}
 
 
-def _confirm_and_download(chosen: dict) -> bool:
+def _confirm_and_download(chosen: Product, label: str) -> bool:
     import requests
 
-    number_info = f" ({chosen['number']})" if chosen["number"] else ""
-    print(f"\n  Selected: {chosen['title']}{number_info}")
+    print(f"\n  Selected: {label}")
 
     if not is_official_source(chosen["gme"]):
         host = urlsplit(chosen["gme"]).hostname or "This URL"
@@ -185,9 +212,9 @@ def _run_interactive() -> int:
             continue
 
         print(f"\n  Found {len(results)} result(s):\n")
-        for index, item in enumerate(results, 1):
-            number_info = f" ({item['number']})" if item["number"] else ""
-            print(f"    [{index}] {item['title']}{number_info}")
+        labels = _result_labels(results)
+        for index, label in enumerate(labels, 1):
+            print(f"    [{index}] {label}")
         print()
 
         try:
@@ -211,7 +238,7 @@ def _run_interactive() -> int:
             if selected_index is None:
                 print(INVALID_SELECTION_MESSAGE)
                 continue
-            _confirm_and_download(results[selected_index])
+            _confirm_and_download(results[selected_index], labels[selected_index])
         except (EOFError, KeyboardInterrupt):
             print(f"\n{BYE_MESSAGE}")
             return EXIT_OK

@@ -54,6 +54,12 @@ The script will:
 3. Display matching results
 4. Let you pick one and confirm the download
 
+Each matching download URL appears once, even when several catalog entries link
+to it. If editions share the same title and article number (or have no number),
+the results show the decoded filename before you choose. If the filenames also
+match, the results show the official URLs instead. Unofficial links are identified
+by host without displaying the full URL.
+
 Safe check (does not start the interactive flow):
 
 ```bash

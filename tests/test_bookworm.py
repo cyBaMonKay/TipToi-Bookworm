@@ -122,6 +122,64 @@ class ArticleNumberSearchRegressionTests(unittest.TestCase):
         self.assertEqual(bw._search(products, "12345"), [])
 
 
+class EditionSearchRegressionTests(unittest.TestCase):
+    def test_shows_both_advent_calendar_filenames_before_selection(self):
+        base = "https://ravensburger.cloud/files/"
+        original = base + "Mein%20gro%C3%9Fer%20Adventskalender.gme"
+        revised = base + "Mein_gro%C3%9Fer_Adventskalender_RL.gme"
+        title = "Mein gro\u00dfer Adventskalender"
+        products = _fetch_products_from_category(
+            FakeHtmlSession(f'<a href="{original}">Download</a><a href="{revised}">Download</a>'),
+            {"title": f"{title} 49176 49232", "url": "https://service.ravensburger.de/advent"},
+        )
+
+        out = io.StringIO()
+        with (
+            patch.object(bw, "_load_catalog", return_value=products),
+            patch.object(bw, "download_gme") as download,
+            patch("builtins.input", side_effect=["Advent", "2", "y", "q"]),
+            patch("sys.stdout", new=out),
+        ):
+            bw._run_interactive()
+
+        listing = out.getvalue().split("  Selected:")[0].splitlines()
+        self.assertIn(f"    [1] {title} \u2014 {title}.gme", listing)
+        self.assertIn(f"    [2] {title} \u2014 Mein_gro\u00dfer_Adventskalender_RL.gme", listing)
+        download.assert_called_once_with(revised, Path.cwd())
+
+    def test_keeps_one_row_per_matching_url_without_losing_search_aliases(self):
+        first = {"title": "Story", "number": "", "gme": "https://ravensburger.cloud/story.gme"}
+        alias = dict(first, title="Story reprint", number="00758")
+        other = dict(first, gme="https://ravensburger.cloud/other.gme")
+        products = [first, other, first, alias]
+
+        self.assertEqual(bw._search(products, "Story"), [first, other])
+        self.assertEqual(bw._search(products, "00758"), [alias])
+
+    def test_disambiguates_same_filename_even_when_only_the_query_differs(self):
+        urls = [f"https://ravensburger.cloud/story.gme?edition={name}" for name in ("old", "new")]
+        products = [{"title": "Story", "number": "00758", "gme": url} for url in urls]
+        products.append({"title": "Story", "number": "12345", "gme": "https://ravensburger.cloud/b.gme"})
+
+        self.assertEqual(
+            bw._result_labels(products),
+            [f"Story (00758) \u2014 {url}" for url in urls] + ["Story (12345)"],
+        )
+
+    def test_rejected_links_remain_distinguishable_without_exposing_their_urls(self):
+        products = [
+            {"title": "Story", "number": "", "gme": f"https://example.invalid/story.gme?data={n}"}
+            for n in (1, 2)
+        ]
+
+        first, second = bw._result_labels(products)
+
+        self.assertNotEqual(first, second)
+        for label in (first, second):
+            self.assertIn("example.invalid", label)
+            self.assertNotIn("data=", label)
+
+
 class BookwormExceptionHandlingTests(unittest.TestCase):
     def test_fetch_catalog_request_error_is_handled_friendly(self):
         out = io.StringIO()
