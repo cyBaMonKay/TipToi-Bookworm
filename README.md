@@ -68,8 +68,8 @@ python bookworm.py --help
 
 Launcher exit code contract:
 
-- `0`: success (including `--help`)
-- `130`: interrupted (`Ctrl+C`)
+- `0`: success (`--help`, `q` at the search prompt, or end of input)
+- `130`: interrupted by `Ctrl+C`, including at a prompt or during a download
 - `1`: launcher or runtime startup failure
 
 Pressing `Ctrl+C` while the catalog loads cancels every category page that has not

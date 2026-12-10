@@ -195,53 +195,46 @@ def _run_interactive() -> int:
     while True:
         try:
             query_result = _prompt_query()
-        except (EOFError, KeyboardInterrupt):
-            print(f"\n{BYE_MESSAGE}")
-            return EXIT_OK
+            if query_result["action"] == "quit":
+                print(BYE_MESSAGE)
+                return EXIT_OK
+            if query_result["action"] == "continue":
+                continue
 
-        if query_result["action"] == "quit":
-            print(BYE_MESSAGE)
-            return EXIT_OK
-        if query_result["action"] == "continue":
-            continue
+            results = _search(products, query_result["query"])
 
-        results = _search(products, query_result["query"])
+            if not results:
+                print("  No results found.\n")
+                continue
 
-        if not results:
-            print("  No results found.\n")
-            continue
-
-        print(f"\n  Found {len(results)} result(s):\n")
-        labels = _result_labels(results)
-        for index, label in enumerate(labels, 1):
-            print(f"    [{index}] {label}")
-        print()
-
-        try:
-            selection = _prompt_selection()
-        except (EOFError, KeyboardInterrupt):
-            print(f"\n{BYE_MESSAGE}")
-            return EXIT_OK
-
-        selection_result = _parse_selection(selection, len(results))
-
-        if selection_result["action"] == "back":
+            print(f"\n  Found {len(results)} result(s):\n")
+            labels = _result_labels(results)
+            for index, label in enumerate(labels, 1):
+                print(f"    [{index}] {label}")
             print()
-            continue
 
-        if selection_result["action"] == "invalid":
-            print(INVALID_SELECTION_MESSAGE)
-            continue
+            selection = _prompt_selection()
+            selection_result = _parse_selection(selection, len(results))
 
-        try:
+            if selection_result["action"] == "back":
+                print()
+                continue
+
+            if selection_result["action"] == "invalid":
+                print(INVALID_SELECTION_MESSAGE)
+                continue
+
             selected_index = selection_result["index"]
             if selected_index is None:
                 print(INVALID_SELECTION_MESSAGE)
                 continue
             _confirm_and_download(results[selected_index], labels[selected_index])
-        except (EOFError, KeyboardInterrupt):
+        except EOFError:
             print(f"\n{BYE_MESSAGE}")
             return EXIT_OK
+        except KeyboardInterrupt:
+            print(f"\n{BYE_MESSAGE}")
+            return EXIT_INTERRUPTED
 
 
 def main() -> int:
@@ -259,7 +252,7 @@ def main() -> int:
         print("  -h, --help    Show this help message and exit")
         print()
         print("Exit codes:")
-        print("  0   success (including --help)")
+        print("  0   success (--help, q, or end of input)")
         print("  130 interrupted (Ctrl+C)")
         print("  1   launcher or runtime startup failure")
         return EXIT_OK

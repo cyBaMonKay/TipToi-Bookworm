@@ -231,16 +231,19 @@ class BookwormInteractiveLoopTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("Bye!", out.getvalue())
 
-    def test_eof_at_search_prompt_exits_with_bye(self):
-        out = io.StringIO()
-
-        with patch.object(bw, "_load_catalog", return_value=[]):
-            with patch("builtins.input", side_effect=EOFError):
-                with patch("sys.stdout", new=out):
+    def test_eof_at_each_prompt_exits_with_bye(self):
+        products = [{"title": "Book", "number": "12345", "gme": "https://ravensburger.cloud/files/book.gme"}]
+        for inputs in ([EOFError], ["book", EOFError], ["book", "1", EOFError]):
+            with self.subTest(inputs=inputs):
+                with (
+                    patch.object(bw, "_load_catalog", return_value=products),
+                    patch("builtins.input", side_effect=inputs),
+                    patch("sys.stdout", new_callable=io.StringIO) as out,
+                ):
                     code = bw._run_interactive()
 
-        self.assertEqual(code, 0)
-        self.assertIn("Bye!", out.getvalue())
+                self.assertEqual(code, 0)
+                self.assertIn("Bye!", out.getvalue())
 
     def test_keyboard_interrupt_at_search_prompt_exits_with_bye(self):
         out = io.StringIO()
@@ -250,7 +253,7 @@ class BookwormInteractiveLoopTests(unittest.TestCase):
                 with patch("sys.stdout", new=out):
                     code = bw._run_interactive()
 
-        self.assertEqual(code, 0)
+        self.assertEqual(code, bw.EXIT_INTERRUPTED)
         self.assertIn("Bye!", out.getvalue())
 
     def test_keyboard_interrupt_at_selection_exits_gracefully(self):
@@ -262,7 +265,7 @@ class BookwormInteractiveLoopTests(unittest.TestCase):
                 with patch("sys.stdout", new=out):
                     code = bw._run_interactive()
 
-        self.assertEqual(code, 0)
+        self.assertEqual(code, bw.EXIT_INTERRUPTED)
         self.assertIn("Found 1 result(s):", out.getvalue())
         self.assertIn("Bye!", out.getvalue())
 
@@ -277,10 +280,26 @@ class BookwormInteractiveLoopTests(unittest.TestCase):
                         with patch("sys.stdout", new=out):
                             code = bw._run_interactive()
 
-        self.assertEqual(code, 0)
+        self.assertEqual(code, bw.EXIT_INTERRUPTED)
         self.assertIn("Selected: Book (12345)", out.getvalue())
         self.assertIn("Bye!", out.getvalue())
         mock_download.assert_not_called()
+
+    def test_keyboard_interrupt_during_download_exits_with_130(self):
+        url = "https://ravensburger.cloud/files/book.gme"
+        products = [{"title": "Book", "number": "12345", "gme": url}]
+        with (
+            patch.object(bw.sys, "argv", ["bookworm.py"]),
+            patch.object(bw, "_load_catalog", return_value=products),
+            patch("builtins.input", side_effect=["book", "1", "y"]),
+            patch.object(bw, "download_gme", side_effect=KeyboardInterrupt) as download,
+            patch("sys.stdout", new_callable=io.StringIO) as out,
+        ):
+            code = bw.main()
+
+        download.assert_called_once_with(url, Path.cwd())
+        self.assertEqual(code, 130)
+        self.assertIn("Bye!", out.getvalue())
 
     def test_invalid_numeric_selection_prints_message_and_returns_to_search_loop(self):
         out = io.StringIO()
