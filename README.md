@@ -72,6 +72,15 @@ Launcher exit code contract:
 - `130`: interrupted (`Ctrl+C`)
 - `1`: launcher or runtime startup failure
 
+Pressing `Ctrl+C` while the catalog loads cancels every category page that has not
+started loading yet. Up to 8 page requests may already be running, and they cannot
+be aborted, so the program exits only after they finish. This is usually immediate,
+but on a slow or failing connection each request can still use its full timeout
+(10 s to connect, 45 s to read) on its first attempt and on up to 4 retries. Pressing `Ctrl+C`
+again does not skip this wait: Python does not exit while the loader's worker
+threads are still running. Network sessions are closed once the last running
+request has finished.
+
 For defense in depth, URL host validation is enforced in two layers:
 
 1. **Runtime precheck (`bookworm`)**: warns and skips entries that are not hosted on official Ravensburger domains, showing only the rejected host instead of the full URL.

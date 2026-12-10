@@ -2,7 +2,7 @@
 
 import re
 import threading
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 from urllib.parse import parse_qs, urljoin, urlsplit
 
 import requests
@@ -27,16 +27,56 @@ SAFELINKS_TARGET_SCHEMES = ("http", "https")
 _thread_local = threading.local()
 
 
-def _get_thread_session(created_sessions=None, sessions_lock=None):
+class _CatalogSessions:
+    """Owns the sessions of one catalog load and closes them once no fetch uses them."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._sessions = []
+        self._running = 0
+        self._closing = False
+
+    def add(self, session):
+        with self._lock:
+            self._sessions.append(session)
+        return session
+
+    def begin_fetch(self) -> bool:
+        """Register a running category fetch; return False once closing has begun."""
+        with self._lock:
+            if self._closing:
+                return False
+            self._running += 1
+            return True
+
+    def end_fetch(self):
+        with self._lock:
+            self._running -= 1
+            sessions = self._take_if_idle()
+        _close_sessions(sessions)
+
+    def close_when_idle(self):
+        """Close all sessions now, or when the last running fetch ends."""
+        with self._lock:
+            self._closing = True
+            sessions = self._take_if_idle()
+        _close_sessions(sessions)
+
+    def _take_if_idle(self):
+        if not self._closing or self._running:
+            return []
+        sessions, self._sessions = self._sessions, []
+        return sessions
+
+
+def _close_sessions(sessions):
+    for session in sessions:
+        session.close()
+
+
+def _get_thread_session(sessions):
     if not hasattr(_thread_local, "session"):
-        session = _build_session()
-        _thread_local.session = session
-        if created_sessions is not None:
-            if sessions_lock is None:
-                created_sessions.append(session)
-            else:
-                with sessions_lock:
-                    created_sessions.append(session)
+        _thread_local.session = sessions.add(_build_session())
     return _thread_local.session
 
 
@@ -72,11 +112,14 @@ def fetch_catalog(on_progress=None, on_warning=None) -> list[Product]:
     Each product is a dict with keys: title, number, gme.
     `on_progress` is called with (current, total) after each category is processed.
     `on_warning` is called with a warning message when a category cannot be loaded.
+
+    If loading is interrupted (for example by Ctrl+C raising KeyboardInterrupt),
+    queued category fetches are cancelled and the exception is re-raised once the
+    fetches already running (at most MAX_WORKERS) have finished, because their
+    requests cannot be aborted. Sessions are closed only after no fetch uses them.
     """
-    created_sessions = []
-    sessions_lock = threading.Lock()
-    session = _build_session()
-    created_sessions.append(session)
+    sessions = _CatalogSessions()
+    session = sessions.add(_build_session())
 
     try:
         categories = _fetch_categories(session, on_warning=on_warning)
@@ -87,10 +130,17 @@ def fetch_catalog(on_progress=None, on_warning=None) -> list[Product]:
 
         def _fetch_one(args):
             idx, category = args
-            thread_session = _get_thread_session(created_sessions, sessions_lock)
-            return idx, _fetch_products_from_category(thread_session, category)
+            # Fetches left queued by an interrupted shutdown must not reopen closed sessions.
+            if not sessions.begin_fetch():
+                raise CancelledError
+            try:
+                thread_session = _get_thread_session(sessions)
+                return idx, _fetch_products_from_category(thread_session, category)
+            finally:
+                sessions.end_fetch()
 
-        with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+        executor = ThreadPoolExecutor(max_workers=MAX_WORKERS)
+        try:
             futures = {
                 executor.submit(_fetch_one, (i, cat)): cat
                 for i, cat in enumerate(categories)
@@ -107,6 +157,11 @@ def fetch_catalog(on_progress=None, on_warning=None) -> list[Product]:
                     completed += 1
                     if on_progress:
                         on_progress(completed, total)
+        finally:
+            # On interruption, drop queued fetches instead of draining the queue.
+            # Running fetches are still awaited; wait=False would not shorten
+            # this, as Python joins executor threads before exiting anyway.
+            executor.shutdown(wait=True, cancel_futures=True)
 
         products = []
         for i in range(total):
@@ -116,12 +171,9 @@ def fetch_catalog(on_progress=None, on_warning=None) -> list[Product]:
         if hasattr(_thread_local, "session"):
             delattr(_thread_local, "session")
 
-        with sessions_lock:
-            sessions_to_close = list(created_sessions)
-            created_sessions.clear()
-
-        for created_session in sessions_to_close:
-            created_session.close()
+        # If the wait above was interrupted (e.g. a second Ctrl+C), the last
+        # running fetch closes the sessions when it finishes.
+        sessions.close_when_idle()
 
 
 def _fetch_categories(session, on_warning=None):

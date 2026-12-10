@@ -1,4 +1,7 @@
+import threading
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from html import escape
 from unittest.mock import patch
 from urllib.parse import quote
@@ -341,6 +344,95 @@ class CatalogSessionCleanupTests(unittest.TestCase):
         self.assertGreaterEqual(len(sessions), 2)
         self.assertTrue(all(session.closed for session in sessions))
         self.assertFalse(hasattr(catalog_module._thread_local, "session"))
+
+
+class CatalogInterruptTests(unittest.TestCase):
+    def setUp(self):
+        self.sessions = []
+        patcher = patch("bookworm.catalog._build_session", side_effect=self._new_session)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _new_session(self):
+        session = _CloseAwareSession()
+        self.sessions.append(session)
+        return session
+
+    @staticmethod
+    def _categories(*titles):
+        return [{"title": title, "url": f"https://example.test/{title}"} for title in titles]
+
+    def test_interrupt_cancels_queued_category_fetches_and_closes_sessions(self):
+        categories = self._categories(*(str(i) for i in range(40)))
+        started = []
+
+        def _fetch_products(_session, category):
+            started.append(category["title"])
+            time.sleep(0.05)
+            return []
+
+        def _interrupt(_current, _total):
+            raise KeyboardInterrupt
+
+        with patch("bookworm.catalog.MAX_WORKERS", 1):
+            with patch("bookworm.catalog._fetch_categories", return_value=categories):
+                with patch("bookworm.catalog._fetch_products_from_category", side_effect=_fetch_products):
+                    from bookworm import catalog as catalog_module
+
+                    with self.assertRaises(KeyboardInterrupt):
+                        catalog_module.fetch_catalog(on_progress=_interrupt)
+
+        # The completed fetch plus at most the one the worker had already started.
+        self.assertLessEqual(len(started), 2)
+        self.assertTrue(self.sessions)
+        self.assertTrue(all(session.closed for session in self.sessions))
+
+    def test_interrupted_wait_closes_sessions_only_after_running_fetch_finishes(self):
+        categories = self._categories("done", "running")
+        running = threading.Event()
+        release = threading.Event()
+        self.addCleanup(release.set)
+        executors = []
+
+        class _InterruptedWaitExecutor(ThreadPoolExecutor):
+            """Simulates a second Ctrl+C while shutdown waits for running fetches."""
+
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                executors.append(self)
+
+            def shutdown(self, wait=True, *, cancel_futures=False):
+                super().shutdown(wait=False, cancel_futures=cancel_futures)
+                if wait:
+                    raise KeyboardInterrupt
+
+        def _fetch_products(_session, category):
+            if category["title"] == "running":
+                running.set()
+                release.wait(timeout=5)
+            return []
+
+        def _interrupt_while_running(_current, _total):
+            running.wait(timeout=5)
+            raise KeyboardInterrupt
+
+        with patch("bookworm.catalog.MAX_WORKERS", 2):
+            with patch("bookworm.catalog.ThreadPoolExecutor", _InterruptedWaitExecutor):
+                with patch("bookworm.catalog._fetch_categories", return_value=categories):
+                    with patch("bookworm.catalog._fetch_products_from_category", side_effect=_fetch_products):
+                        from bookworm import catalog as catalog_module
+
+                        with self.assertRaises(KeyboardInterrupt):
+                            catalog_module.fetch_catalog(on_progress=_interrupt_while_running)
+
+                        self.assertTrue(self.sessions)
+                        self.assertFalse(any(session.closed for session in self.sessions))
+
+                        release.set()
+                        for executor in executors:
+                            ThreadPoolExecutor.shutdown(executor, wait=True)
+
+        self.assertTrue(all(session.closed for session in self.sessions))
 
 
 class CatalogWarningTests(unittest.TestCase):
