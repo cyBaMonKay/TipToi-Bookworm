@@ -221,6 +221,35 @@ class BookwormExceptionHandlingTests(unittest.TestCase):
 
 
 class BookwormInteractiveLoopTests(unittest.TestCase):
+    def test_download_statuses_use_markers_supported_by_stdout(self):
+        products = [
+            {"title": "Book", "number": "12345", "gme": "https://ravensburger.cloud/book.gme"},
+            {"title": "Book", "number": "67890", "gme": "https://example.invalid/book.gme"},
+        ]
+        inputs = ["book", "1", "y", "book", "1", "y", "book", "2", "q"]
+        for encoding, success, failure, warning, dash, filename in (
+            ("cp1252", "[OK]", "[ERROR]", "[WARNING]", "\u2014", r"book-\u2603.gme"),
+            ("ascii", "[OK]", "[ERROR]", "[WARNING]", "-", r"book-\u2603.gme"),
+            ("utf-8", "\u2714", "\u2718", "\u26a0", "\u2014", "book-\u2603.gme"),
+        ):
+            with (
+                self.subTest(encoding=encoding),
+                io.TextIOWrapper(io.BytesIO(), encoding=encoding) as out,
+                patch("sys.stdout", out),
+                patch.object(bw, "fetch_catalog", return_value=products),
+                patch("builtins.input", side_effect=inputs),
+                patch.object(bw, "download_gme", side_effect=[Path("book-\u2603.gme"), OSError("disk full")]) as download,
+            ):
+                self.assertEqual(bw._run_interactive(), bw.EXIT_OK)
+                out.seek(0)
+                output = out.read()
+
+                self.assertIn(f"{success} Saved to {filename}", output)
+                self.assertEqual(output.count("Download failed:"), 1)
+                self.assertIn(f"{failure} Download failed: disk full", output)
+                self.assertIn(f"{warning} Skipped {dash} example.invalid", output)
+                self.assertEqual(download.call_count, 2)
+
     def test_empty_catalog_fails_without_searching_when_retry_declined(self):
         for answer in ("n", "", EOFError):
             with (

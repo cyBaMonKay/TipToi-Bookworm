@@ -77,22 +77,37 @@ def _normalize_exit_code(code: object) -> int:
     return EXIT_FAILURE
 
 
+def _stdout_text(text: str, fallback: str | None = None) -> str:
+    encoding = getattr(sys.stdout, "encoding", None)
+    if not encoding:
+        return text
+    try:
+        text.encode(encoding)
+    except UnicodeEncodeError:
+        if fallback is not None:
+            return fallback
+        return text.encode(encoding, errors="backslashreplace").decode(encoding)
+    return text
+
+
 def _load_catalog() -> list[Product]:
-    print("  Fetching product catalog from Ravensburger \u2026")
+    ellipsis = _stdout_text("\u2026", "...")
+    print(f"  Fetching product catalog from Ravensburger {ellipsis}")
     print()
 
     products = fetch_catalog(
         on_progress=lambda cur, tot: print(
-            f"\r  Loading catalog \u2026 {cur}/{tot} categories", end="", flush=True
+            f"\r  Loading catalog {ellipsis} {cur}/{tot} categories", end="", flush=True
         ),
-        on_warning=lambda msg: print(f"\n  Warning: {msg}"),
+        on_warning=lambda msg: print(f"\n  Warning: {_stdout_text(msg)}"),
     )
 
     if not products:
         return products
 
     file_count = len({product["gme"] for product in products})
-    print(f"\r  Catalog loaded \u2014 {file_count} audio files available.          ")
+    dash = _stdout_text("\u2014", "-")
+    print(f"\r  Catalog loaded {dash} {file_count} audio files available.          ")
     print()
     return products
 
@@ -162,14 +177,16 @@ def _parse_selection(selection: str, result_count: int) -> SelectionParseResult:
 def _confirm_and_download(chosen: Product, label: str) -> bool:
     import requests
 
-    print(f"\n  Selected: {label}")
+    print(f"\n  Selected: {_stdout_text(label)}")
 
     if not is_official_source(chosen["gme"]):
         host = urlsplit(chosen["gme"]).hostname or "This URL"
-        print(f"  \u26a0 Skipped \u2014 {host} is not an official Ravensburger domain.\n")
+        warning = _stdout_text("\u26a0", "[WARNING]")
+        dash = _stdout_text("\u2014", "-")
+        print(f"  {warning} Skipped {dash} {_stdout_text(host)} is not an official Ravensburger domain.\n")
         return True
 
-    print(f"  URL:      {chosen['gme']}")
+    print(f"  URL:      {_stdout_text(chosen['gme'])}")
 
     confirm = input("  Download? [y/N]: ").strip().lower()
     if confirm != CONFIRM_DOWNLOAD:
@@ -178,9 +195,12 @@ def _confirm_and_download(chosen: Product, label: str) -> bool:
 
     try:
         destination = download_gme(chosen["gme"], Path.cwd())
-        print(f"\n  \u2714 Saved to {destination}\n")
     except (requests.RequestException, OSError, ValueError) as exc:
-        print(f"\n  \u2718 Download failed: {exc}\n")
+        marker = _stdout_text("\u2718", "[ERROR]")
+        print(f"\n  {marker} Download failed: {_stdout_text(str(exc))}\n")
+    else:
+        marker = _stdout_text("\u2714", "[OK]")
+        print(f"\n  {marker} Saved to {_stdout_text(str(destination))}\n")
     return True
 
 
@@ -193,7 +213,7 @@ def _run_interactive() -> int:
         try:
             products = _load_catalog()
         except (requests.RequestException, OSError) as exc:
-            print(f"\n  Error fetching catalog: {exc}")
+            print(f"\n  Error fetching catalog: {_stdout_text(str(exc))}")
             return EXIT_FAILURE
 
         if products:
@@ -228,7 +248,7 @@ def _run_interactive() -> int:
             print(f"\n  Found {len(results)} result(s):\n")
             labels = _result_labels(results)
             for index, label in enumerate(labels, 1):
-                print(f"    [{index}] {label}")
+                print(f"    [{index}] {_stdout_text(label)}")
             print()
 
             selection = _prompt_selection()

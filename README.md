@@ -54,6 +54,10 @@ The script will:
 3. Display matching results
 4. Let you pick one and confirm the download
 
+If the output encoding cannot display a download status symbol (for example,
+when redirecting output on Windows with cp1252), the script uses `[OK]`,
+`[ERROR]`, or `[WARNING]` instead.
+
 If no products can be loaded, the script reports an error and offers to retry.
 Declining the retry or reaching end of input exits with code `1`. If only some
 categories fail, the successfully loaded products remain searchable.
