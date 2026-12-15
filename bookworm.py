@@ -88,6 +88,9 @@ def _load_catalog() -> list[Product]:
         on_warning=lambda msg: print(f"\n  Warning: {msg}"),
     )
 
+    if not products:
+        return products
+
     file_count = len({product["gme"] for product in products})
     print(f"\r  Catalog loaded \u2014 {file_count} audio files available.          ")
     print()
@@ -186,11 +189,26 @@ def _run_interactive() -> int:
 
     print(BANNER)
 
-    try:
-        products = _load_catalog()
-    except (requests.RequestException, OSError) as exc:
-        print(f"\n  Error fetching catalog: {exc}")
-        return EXIT_FAILURE
+    while True:
+        try:
+            products = _load_catalog()
+        except (requests.RequestException, OSError) as exc:
+            print(f"\n  Error fetching catalog: {exc}")
+            return EXIT_FAILURE
+
+        if products:
+            break
+
+        print("\n  Error fetching catalog: no products could be loaded.")
+        try:
+            retry = input("  Retry loading the catalog? [y/N]: ").strip().lower()
+        except EOFError:
+            return EXIT_FAILURE
+        except KeyboardInterrupt:
+            print(f"\n{BYE_MESSAGE}")
+            return EXIT_INTERRUPTED
+        if retry != "y":
+            return EXIT_FAILURE
 
     while True:
         try:

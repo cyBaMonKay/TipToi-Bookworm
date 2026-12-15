@@ -23,6 +23,7 @@ def _load_bookworm_script():
 bw = _load_bookworm_script()
 
 from bookworm.catalog import _fetch_products_from_category
+import bookworm.catalog as catalog
 
 
 class BookwormPathBootstrapTests(unittest.TestCase):
@@ -220,10 +221,99 @@ class BookwormExceptionHandlingTests(unittest.TestCase):
 
 
 class BookwormInteractiveLoopTests(unittest.TestCase):
+    def test_empty_catalog_fails_without_searching_when_retry_declined(self):
+        for answer in ("n", "", EOFError):
+            with (
+                self.subTest(answer=answer),
+                patch.object(bw, "fetch_catalog", return_value=[]) as fetch,
+                patch("builtins.input", side_effect=[answer]) as prompt,
+                patch("sys.stdout", new_callable=io.StringIO) as out,
+            ):
+                code = bw._run_interactive()
+
+            self.assertEqual(code, bw.EXIT_FAILURE)
+            fetch.assert_called_once()
+            prompt.assert_called_once_with("  Retry loading the catalog? [y/N]: ")
+            self.assertIn("Error fetching catalog: no products could be loaded.", out.getvalue())
+            self.assertNotIn("Catalog loaded", out.getvalue())
+            self.assertNotIn("No results found", out.getvalue())
+
+    def test_empty_catalog_can_be_retried_until_products_are_loaded(self):
+        products = [{"title": "Book", "number": "12345", "gme": "https://ravensburger.cloud/book.gme"}]
+        with (
+            patch.object(bw, "fetch_catalog", side_effect=[[], [], products]) as fetch,
+            patch("builtins.input", side_effect=["y", "Y", "book", "b", "q"]) as prompt,
+            patch("sys.stdout", new_callable=io.StringIO) as out,
+        ):
+            code = bw._run_interactive()
+
+        self.assertEqual(code, bw.EXIT_OK)
+        self.assertEqual(fetch.call_count, 3)
+        self.assertEqual(prompt.call_count, 5)
+        self.assertEqual(out.getvalue().count("no products could be loaded"), 2)
+        self.assertEqual(out.getvalue().count("Catalog loaded"), 1)
+        self.assertIn("Found 1 result(s):", out.getvalue())
+
+    def test_retry_prompt_keyboard_interrupt_exits_with_interrupted_code(self):
+        with (
+            patch.object(bw, "fetch_catalog", return_value=[]),
+            patch("builtins.input", side_effect=KeyboardInterrupt),
+            patch("sys.stdout", new_callable=io.StringIO),
+        ):
+            code = bw._run_interactive()
+
+        self.assertEqual(code, bw.EXIT_INTERRUPTED)
+
+    def test_no_categories_or_all_failed_categories_produce_startup_failure(self):
+        categories = [{"title": "Missing", "url": "https://service.ravensburger.de/missing"}]
+        for found_categories in ([], categories):
+            with (
+                self.subTest(categories=found_categories),
+                patch.object(catalog, "_fetch_categories", return_value=found_categories),
+                patch.object(catalog, "_fetch_products_from_category", side_effect=requests.RequestException("network down")),
+                patch("builtins.input", return_value="n") as prompt,
+                patch("sys.stdout", new_callable=io.StringIO) as out,
+            ):
+                code = bw._run_interactive()
+
+            self.assertEqual(code, bw.EXIT_FAILURE)
+            prompt.assert_called_once_with("  Retry loading the catalog? [y/N]: ")
+            self.assertIn("Error fetching catalog: no products could be loaded.", out.getvalue())
+            self.assertNotIn("Catalog loaded", out.getvalue())
+            if found_categories:
+                self.assertIn("Warning: Skipping category 'Missing': network down", out.getvalue())
+
+    def test_partial_catalog_remains_searchable_after_category_failure(self):
+        categories = [
+            {"title": "Book", "url": "https://service.ravensburger.de/book"},
+            {"title": "Missing", "url": "https://service.ravensburger.de/missing"},
+        ]
+        products = [{"title": "Book", "number": "12345", "gme": "https://ravensburger.cloud/book.gme"}]
+
+        def fetch_category(session, category):
+            if category["title"] == "Missing":
+                raise requests.RequestException("network down")
+            return products
+
+        with (
+            patch.object(catalog, "_fetch_categories", return_value=categories),
+            patch.object(catalog, "_fetch_products_from_category", side_effect=fetch_category),
+            patch("builtins.input", side_effect=["book", "b", "q"]),
+            patch("sys.stdout", new_callable=io.StringIO) as out,
+        ):
+            code = bw._run_interactive()
+
+        self.assertEqual(code, bw.EXIT_OK)
+        self.assertIn("Warning: Skipping category 'Missing': network down", out.getvalue())
+        self.assertIn("Catalog loaded", out.getvalue())
+        self.assertIn("Found 1 result(s):", out.getvalue())
+        self.assertNotIn("Error fetching catalog", out.getvalue())
+
     def test_quit_command_exits_cleanly(self):
         out = io.StringIO()
+        products = [{"title": "Book", "number": "12345", "gme": "https://ravensburger.cloud/book.gme"}]
 
-        with patch.object(bw, "_load_catalog", return_value=[]):
+        with patch.object(bw, "_load_catalog", return_value=products):
             with patch("builtins.input", side_effect=["q"]):
                 with patch("sys.stdout", new=out):
                     code = bw._run_interactive()
@@ -247,8 +337,9 @@ class BookwormInteractiveLoopTests(unittest.TestCase):
 
     def test_keyboard_interrupt_at_search_prompt_exits_with_bye(self):
         out = io.StringIO()
+        products = [{"title": "Book", "number": "12345", "gme": "https://ravensburger.cloud/book.gme"}]
 
-        with patch.object(bw, "_load_catalog", return_value=[]):
+        with patch.object(bw, "_load_catalog", return_value=products):
             with patch("builtins.input", side_effect=KeyboardInterrupt):
                 with patch("sys.stdout", new=out):
                     code = bw._run_interactive()

@@ -54,6 +54,10 @@ The script will:
 3. Display matching results
 4. Let you pick one and confirm the download
 
+If no products can be loaded, the script reports an error and offers to retry.
+Declining the retry or reaching end of input exits with code `1`. If only some
+categories fail, the successfully loaded products remain searchable.
+
 Each matching download URL appears once, even when several catalog entries link
 to it. If editions share the same title and article number (or have no number),
 the results show the decoded filename before you choose. If the filenames also
