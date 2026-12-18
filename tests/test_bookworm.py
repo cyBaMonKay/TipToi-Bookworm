@@ -232,6 +232,26 @@ class BookwormExceptionHandlingTests(unittest.TestCase):
 
 
 class BookwormInteractiveLoopTests(unittest.TestCase):
+    def test_malformed_host_does_not_interrupt_search_or_expose_the_url(self):
+        valid = "https://ravensburger.cloud/story.gme"
+        products = [
+            {"title": "Story", "number": "", "gme": "https://[bad/story.gme?data=tracking"},
+            {"title": "Story", "number": "", "gme": valid},
+        ]
+        with (
+            patch.object(bw, "_load_catalog", return_value=products),
+            patch.object(bw, "download_gme") as download,
+            patch("builtins.input", side_effect=["story", "1", "story", "2", "y", "q"]),
+            patch("sys.stdout", new_callable=io.StringIO) as out,
+        ):
+            code = bw._run_interactive()
+
+        self.assertEqual(code, bw.EXIT_OK)
+        self.assertIn("Unknown host (unofficial link 1)", out.getvalue())
+        self.assertIn("Skipped \u2014 This URL", out.getvalue())
+        self.assertNotIn("tracking", out.getvalue())
+        download.assert_called_once_with(valid, Path.cwd())
+
     def test_download_statuses_use_markers_supported_by_stdout(self):
         products = [
             {"title": "Book", "number": "12345", "gme": "https://ravensburger.cloud/book.gme"},

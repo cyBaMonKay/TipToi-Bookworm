@@ -8,6 +8,8 @@ The program loads the product catalog from the [Ravensburger TipToi audio files 
 
 Downloads use HTTPS and are restricted to Ravensburger domains (`ravensburger.cloud`, `ravensburger.de`, and `ravensburger.info`), including their subdomains. Redirects are checked against the same restriction.
 
+If you select a link whose host cannot be parsed, the program skips it and returns to search without prompting for a download.
+
 ## Run
 
 Requires Python 3.10 or later and an internet connection. From the repository directory:

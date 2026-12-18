@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 from collections import Counter
 from pathlib import Path
-from typing import Literal, TypedDict
+from typing import Literal, NamedTuple, TypedDict
 from urllib.parse import unquote, urlsplit
 
 EXIT_OK = 0
@@ -37,6 +37,12 @@ class QueryPromptResult(TypedDict):
 class SelectionParseResult(TypedDict):
     action: Literal["back", "invalid", "selected"]
     index: int | None
+
+
+class _SourceInfo(NamedTuple):
+    official: bool
+    host: str | None
+    filename: str
 
 
 def _ensure_src_on_path() -> None:
@@ -121,27 +127,37 @@ def _search(products: list[Product], term: str) -> list[Product]:
     return list(matches.values())
 
 
+def _source_info(url: str) -> _SourceInfo:
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        official = is_official_source(url)
+    except ValueError:
+        return _SourceInfo(False, None, "")
+    return _SourceInfo(official, host, unquote(parts.path.rsplit("/", 1)[-1]))
+
+
 def _result_labels(results: list[Product]) -> list[str]:
     labels = [
         f"{item['title']} ({item['number']})" if item["number"] else item["title"]
         for item in results
     ]
     label_counts = Counter(labels)
-    filenames = {
-        i: unquote(urlsplit(results[i]["gme"]).path.rsplit("/", 1)[-1])
+    sources = {
+        i: _source_info(results[i]["gme"])
         for i, label in enumerate(labels) if label_counts[label] > 1
     }
-    filename_counts = Counter((labels[i], name) for i, name in filenames.items())
-    for i, name in filenames.items():
+    filename_counts = Counter((labels[i], source.filename) for i, source in sources.items())
+    for i, source in sources.items():
         label = labels[i]
-        url = results[i]["gme"]
-        if not is_official_source(url):
-            host = urlsplit(url).hostname or "Unknown host"
+        name = source.filename
+        if not source.official:
+            host = source.host or "Unknown host"
             detail = f"{host} (unofficial link {i + 1})"
         elif name and name.isprintable() and filename_counts[label, name] == 1:
             detail = name
         else:
-            detail = url
+            detail = results[i]["gme"]
         labels[i] = f"{label} \u2014 {detail}"
     return labels
 
@@ -179,8 +195,9 @@ def _confirm_and_download(chosen: Product, label: str) -> bool:
 
     print(f"\n  Selected: {_stdout_text(label)}")
 
-    if not is_official_source(chosen["gme"]):
-        host = urlsplit(chosen["gme"]).hostname or "This URL"
+    source = _source_info(chosen["gme"])
+    if not source.official:
+        host = source.host or "This URL"
         warning = _stdout_text("\u26a0", "[WARNING]")
         dash = _stdout_text("\u2014", "-")
         print(f"  {warning} Skipped {dash} {_stdout_text(host)} is not an official Ravensburger domain.\n")
