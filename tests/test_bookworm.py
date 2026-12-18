@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import requests
 
-from support import FakeHtmlSession
+from support import FakeHtmlSession, ScriptedTransport, redirect_route
 
 
 def _load_bookworm_script():
@@ -190,6 +190,17 @@ class BookwormExceptionHandlingTests(unittest.TestCase):
 
         self.assertEqual(code, 1)
         self.assertIn("Error fetching catalog: network down", out.getvalue())
+
+    def test_catalog_page_redirect_to_malformed_url_is_handled_friendly(self):
+        transport = ScriptedTransport({catalog.CATALOG_URL: redirect_route("http://[bad")})
+        with (
+            patch("requests.adapters.HTTPAdapter.send", new=transport.send),
+            patch("sys.stdout", new_callable=io.StringIO) as out,
+        ):
+            code = bw._run_interactive()
+
+        self.assertEqual(code, bw.EXIT_FAILURE)
+        self.assertIn("Error fetching catalog: Invalid IPv6 URL", out.getvalue())
 
     def test_fetch_catalog_unexpected_error_propagates(self):
         with patch.object(bw, "_load_catalog", side_effect=RuntimeError("bug")):

@@ -212,7 +212,7 @@ def _run_interactive() -> int:
     while True:
         try:
             products = _load_catalog()
-        except (requests.RequestException, OSError) as exc:
+        except (requests.RequestException, OSError, ValueError) as exc:
             print(f"\n  Error fetching catalog: {_stdout_text(str(exc))}")
             return EXIT_FAILURE
 

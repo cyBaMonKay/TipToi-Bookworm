@@ -150,7 +150,8 @@ def fetch_catalog(on_progress=None, on_warning=None) -> list[Product]:
                 try:
                     idx, prods = future.result()
                     products_by_index[idx] = prods
-                except requests.RequestException as exc:
+                except (requests.RequestException, ValueError) as exc:
+                    # ValueError: a malformed URL, e.g. a redirect target requests cannot parse.
                     if on_warning:
                         on_warning(f"Skipping category '{category['title']}': {exc}")
                 with lock:
@@ -186,10 +187,16 @@ def _fetch_categories(session, on_warning=None):
         href = a.get("href", "").strip()
         if not href:
             continue
-        url = urljoin(resp.url, href)
+        title = a.get("title", "")
+        try:
+            url = urljoin(resp.url, href)
+        except ValueError as exc:
+            if on_warning:
+                on_warning(f"Skipping category '{title}': {exc}")
+            continue
         if not url.startswith(("http://", "https://")):
             continue
-        categories.append({"title": a.get("title", ""), "url": url})
+        categories.append({"title": title, "url": url})
     if not categories and on_warning:
         on_warning(
             "No category anchors found on the catalog page; the page structure may have changed."
@@ -261,15 +268,26 @@ def _resolve_gme_url(url) -> str | None:
     return _decode_safelinks_target(url) if _is_safelinks_url(url) else url
 
 
+def _join_url(base_url, href) -> str | None:
+    """Return *href* resolved against *base_url*, or None if the href is malformed."""
+    try:
+        return urljoin(base_url, href)
+    except ValueError:
+        return None
+
+
 def _collect_gme_links(soup, base_url):
     """Return (link, download URL) pairs for the page's .gme links.
 
-    SafeLinks wrappers are replaced by their decoded target. A wrapper is dropped
-    when its target is absent or malformed, or when another link already provides it.
+    Links with a malformed href are skipped. SafeLinks wrappers are replaced by
+    their decoded target. A wrapper is dropped when its target is absent or
+    malformed, or when another link already provides it.
     """
     entries = []
     for link in soup.find_all("a", href=GME_LINK_PATTERN):
-        url = urljoin(base_url, link.get("href", ""))
+        url = _join_url(base_url, link.get("href", ""))
+        if url is None:
+            continue
         gme_url = _resolve_gme_url(url)
         if gme_url is not None:
             entries.append((link, gme_url, _is_safelinks_url(url)))
@@ -297,9 +315,8 @@ def _extract_number_from_link(link, gme_url, base_url) -> str | None:
 
     parent = link.parent
     sibling_links = parent.find_all("a", href=GME_LINK_PATTERN) if parent else []
-    sibling_urls = {
-        _resolve_gme_url(urljoin(base_url, sibling.get("href", ""))) for sibling in sibling_links
-    }
+    joined_urls = (_join_url(base_url, sibling.get("href", "")) for sibling in sibling_links)
+    sibling_urls = {_resolve_gme_url(url) for url in joined_urls if url is not None}
     sibling_urls.discard(None)
     parent_text = parent.get_text(" ", strip=True) if parent and len(sibling_urls) == 1 else ""
     previous = link.previous_sibling

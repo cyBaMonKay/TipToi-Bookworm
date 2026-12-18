@@ -8,7 +8,14 @@ from urllib.parse import quote
 
 import requests
 
-from support import FakeHtmlSession, RaisingSession, ensure_src_on_path
+from support import (
+    FakeHtmlSession,
+    RaisingSession,
+    ScriptedTransport,
+    ensure_src_on_path,
+    payload_route,
+    redirect_route,
+)
 
 ensure_src_on_path()
 
@@ -263,6 +270,21 @@ class CatalogNumberMappingTests(unittest.TestCase):
         with self.assertRaisesRegex(requests.RequestException, "category fetch failed"):
             _fetch_products_from_category(session, category)
 
+    def test_skips_malformed_download_link_and_keeps_other_links(self):
+        # A shared parent makes number lookup inspect the malformed sibling as well.
+        products = _fetch_products_from_category(
+            FakeHtmlSession(
+                '<p><a href="http://[bad.gme">Broken</a>'
+                '<a href="/audio/story.gme"><img src="cover.png"></a></p>'
+            ),
+            {"title": "Story 00758", "url": "https://service.ravensburger.de/story"},
+        )
+
+        self.assertEqual(
+            products,
+            [{"title": "Story", "number": "00758", "gme": "https://service.ravensburger.de/audio/story.gme"}],
+        )
+
 
 class CatalogSafeLinksTests(unittest.TestCase):
     CATEGORY = {
@@ -484,6 +506,30 @@ class CatalogWarningTests(unittest.TestCase):
         self.assertEqual(len(products), 1)
         self.assertEqual(warnings, [])
 
+    def test_skips_category_whose_page_redirects_to_malformed_url(self):
+        from bookworm import catalog as catalog_module
+
+        transport = ScriptedTransport({
+            catalog_module.CATALOG_URL: payload_route(
+                b'<a class="mt-listing-detailed-subpage-title" href="/moved" title="Moved">M</a>'
+                b'<a class="mt-listing-detailed-subpage-title" href="/working" title="Working">W</a>'
+            ),
+            "https://service.ravensburger.de/moved": redirect_route("http://[bad"),
+            "https://service.ravensburger.de/working": payload_route(
+                b'<a href="https://ravensburger.cloud/book.gme">Book 12345</a>'
+            ),
+        })
+        warnings = []
+
+        with patch("requests.adapters.HTTPAdapter.send", new=transport.send):
+            products = catalog_module.fetch_catalog(on_warning=warnings.append)
+
+        self.assertEqual(
+            products,
+            [{"title": "Working", "number": "12345", "gme": "https://ravensburger.cloud/book.gme"}],
+        )
+        self.assertEqual(warnings, ["Skipping category 'Moved': Invalid IPv6 URL"])
+
 
 class FetchCategoriesFilterTests(unittest.TestCase):
     def test_extracts_only_valid_listing_links(self):
@@ -624,6 +670,18 @@ class FetchCategoriesDiagnosticsTests(unittest.TestCase):
 
         self.assertEqual(len(categories), 1)
         self.assertEqual(warnings, [])
+
+    def test_skips_malformed_category_link_with_warning(self):
+        html = '''<html><body>
+          <a class="mt-listing-detailed-subpage-title" href="http://[bad" title="Broken">B</a>
+          <a class="mt-listing-detailed-subpage-title" href="https://example.test/a" title="Alpha">A</a>
+        </body></html>'''
+        warnings = []
+
+        categories = _fetch_categories(self._make_fake_session(html), on_warning=warnings.append)
+
+        self.assertEqual(categories, [{"title": "Alpha", "url": "https://example.test/a"}])
+        self.assertEqual(warnings, ["Skipping category 'Broken': Invalid IPv6 URL"])
 
     def test_does_not_raise_when_no_warning_callback_provided(self):
         session = self._make_fake_session("<html><body></body></html>")
