@@ -63,7 +63,7 @@ if __name__ != "__main__":
     _self = sys.modules.pop(__name__, None)
     try:
         from bookworm.catalog import fetch_catalog
-        from bookworm.downloader import download_gme, is_official_source
+        from bookworm.downloader import download_destination, download_gme, is_official_source
         from bookworm.types import Product
     finally:
         if _self is not None:
@@ -71,7 +71,7 @@ if __name__ != "__main__":
     del _self
 else:
     from bookworm.catalog import fetch_catalog
-    from bookworm.downloader import download_gme, is_official_source
+    from bookworm.downloader import download_destination, download_gme, is_official_source
     from bookworm.types import Product
 
 
@@ -205,13 +205,19 @@ def _confirm_and_download(chosen: Product, label: str) -> bool:
 
     print(f"  URL:      {_stdout_text(chosen['gme'])}")
 
-    confirm = input("  Download? [y/N]: ").strip().lower()
-    if confirm != CONFIRM_DOWNLOAD:
-        print(DOWNLOAD_CANCELLED_MESSAGE)
-        return True
-
     try:
-        destination = download_gme(chosen["gme"], Path.cwd())
+        target_dir = Path.cwd()
+        destination = download_destination(chosen["gme"], target_dir)
+        prompt = "  Download? [y/N]: "
+        if destination.is_file():
+            print(f"  Warning: {_stdout_text(str(destination))} already exists and will be overwritten.")
+            prompt = "  Overwrite? [y/N]: "
+
+        if input(prompt).strip().lower() != CONFIRM_DOWNLOAD:
+            print(DOWNLOAD_CANCELLED_MESSAGE)
+            return True
+
+        destination = download_gme(chosen["gme"], target_dir)
     except (requests.RequestException, OSError, ValueError) as exc:
         marker = _stdout_text("\u2718", "[ERROR]")
         print(f"\n  {marker} Download failed: {_stdout_text(str(exc))}\n")

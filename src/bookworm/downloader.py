@@ -119,11 +119,8 @@ def _open_download_stream(session: requests.Session, url: str) -> requests.Respo
     raise requests.TooManyRedirects(f"Exceeded {MAX_REDIRECTS} redirects")
 
 
-def download_gme(url: str, target_dir: Path) -> Path:
-    """Download a .gme file to *target_dir* and return the resulting path.
-
-    The URL and every redirect target must use HTTPS on an official host.
-    """
+def download_destination(url: str, target_dir: Path) -> Path:
+    """Return the validated local path without starting a download."""
     _require_allowed_url(url, "Refusing download from")
 
     filename = _derive_safe_filename(url)
@@ -131,11 +128,19 @@ def download_gme(url: str, target_dir: Path) -> Path:
     dest = (target_dir / filename).resolve()
     if not dest.is_relative_to(target_dir.resolve()):
         raise ValueError(f"Refusing to write outside target directory: {dest}")
+    return dest
 
+
+def download_gme(url: str, target_dir: Path) -> Path:
+    """Download a .gme file to *target_dir* and return the resulting path.
+
+    The URL and every redirect target must use HTTPS on an official host.
+    """
+    dest = download_destination(url, target_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
     fd, temp_path_str = tempfile.mkstemp(
         dir=str(target_dir.resolve()),
-        prefix=f".{filename}.",
+        prefix=f".{dest.name}.",
         suffix=".part",
     )
     temp_path = Path(temp_path_str)
@@ -148,7 +153,7 @@ def download_gme(url: str, target_dir: Path) -> Path:
             total = int(resp.headers.get("content-length", 0))
 
             with os.fdopen(fd_to_close, "wb") as f, tqdm(
-                desc=filename,
+                desc=dest.name,
                 total=total,
                 unit="B",
                 unit_scale=True,

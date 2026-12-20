@@ -19,7 +19,9 @@ python -m pip install -r requirements.txt
 python bookworm.py
 ```
 
-Enter a search term, select a result by number, and type `y` to confirm the download. Enter `b` to return to search or `q` to quit. For help:
+Enter a search term, select a result by number, and type `y` to confirm the download. If the file already exists, the program shows its path and asks `Overwrite? [y/N]` instead. Press Enter to keep the existing file or type `y` to replace it.
+
+Enter `b` to return to search or `q` to quit. For help:
 
 ```bash
 python bookworm.py --help

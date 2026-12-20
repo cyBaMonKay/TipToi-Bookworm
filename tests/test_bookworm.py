@@ -1,13 +1,14 @@
 import importlib.util
 import io
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 import requests
 
-from support import FakeHtmlSession, ScriptedTransport, redirect_route
+from support import FakeDownloadResponse, FakeHtmlSession, ScriptedTransport, redirect_route
 
 
 def _load_bookworm_script():
@@ -232,6 +233,44 @@ class BookwormExceptionHandlingTests(unittest.TestCase):
 
 
 class BookwormInteractiveLoopTests(unittest.TestCase):
+    def test_warns_before_confirming_overwrite_of_sanitized_filename(self):
+        url = "https://ravensburger.cloud/files/My%20Book%3F.gme?version=2"
+        product = {"title": "Book", "number": "", "gme": url}
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "My Book_.gme"
+            target.write_bytes(b"original")
+            for answer in ("", "y"):
+                with (
+                    self.subTest(answer=answer),
+                    patch.object(Path, "cwd", return_value=target.parent),
+                    patch("requests.Session.get", return_value=FakeDownloadResponse(chunks=[b"new"])) as get,
+                    patch("sys.stdin", io.StringIO(answer + "\n")),
+                    patch("sys.stdout", new_callable=io.StringIO) as out,
+                ):
+                    bw._confirm_and_download(product, "Book")
+                    self.assertRegex(
+                        out.getvalue(),
+                        r"Warning: .*My Book_\.gme already exists.*\s+Overwrite\? \[y/N\]",
+                    )
+                    if answer == "y":
+                        self.assertEqual(target.read_bytes(), b"new")
+                    else:
+                        get.assert_not_called()
+                        self.assertEqual(target.read_bytes(), b"original")
+
+    def test_new_file_keeps_normal_download_prompt(self):
+        product = {"title": "Book", "number": "", "gme": "https://ravensburger.cloud/book.gme"}
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(Path, "cwd", return_value=Path(tmp)),
+            patch("sys.stdin", io.StringIO("\n")),
+            patch("sys.stdout", new_callable=io.StringIO) as out,
+        ):
+            bw._confirm_and_download(product, "Book")
+
+        self.assertIn("Download? [y/N]", out.getvalue())
+        self.assertNotIn("already exists", out.getvalue())
+
     def test_malformed_host_does_not_interrupt_search_or_expose_the_url(self):
         valid = "https://ravensburger.cloud/story.gme"
         products = [
