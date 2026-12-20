@@ -129,7 +129,7 @@ def download_gme(url: str, target_dir: Path) -> Path:
     filename = _derive_safe_filename(url)
     _validate_gme_filename(filename)
     dest = (target_dir / filename).resolve()
-    if not str(dest).startswith(str(target_dir.resolve())):
+    if not dest.is_relative_to(target_dir.resolve()):
         raise ValueError(f"Refusing to write outside target directory: {dest}")
 
     target_dir.mkdir(parents=True, exist_ok=True)

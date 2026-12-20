@@ -79,6 +79,17 @@ class DownloadFilenameSafetyTests(unittest.TestCase):
         mock_get.assert_not_called()
 
     @patch("bookworm.downloader.requests.Session.get")
+    def test_rejects_sibling_directory_with_same_prefix(self, mock_get):
+        with tempfile.TemporaryDirectory() as tmp:
+            target_dir = Path(tmp) / "b"
+            filename = str(Path("..") / "bc" / "game.gme")
+            with patch.object(downloader, "_derive_safe_filename", return_value=filename):
+                with self.assertRaisesRegex(ValueError, "outside target directory"):
+                    download_gme(OFFICIAL_URL, target_dir)
+            self.assertFalse(target_dir.exists())
+        mock_get.assert_not_called()
+
+    @patch("bookworm.downloader.requests.Session.get")
     def test_allows_official_subdomains(self, mock_get):
         mock_get.return_value = FakeDownloadResponse()
         with tempfile.TemporaryDirectory() as tmp:
