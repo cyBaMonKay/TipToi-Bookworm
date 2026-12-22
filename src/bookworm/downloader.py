@@ -1,5 +1,6 @@
 """Downloads .gme files from the official Ravensburger CDN with a progress bar."""
 
+import logging
 import os
 import re
 import tempfile
@@ -123,6 +124,19 @@ def _open_download_stream(session: requests.Session, url: str) -> requests.Respo
     raise requests.TooManyRedirects(f"Exceeded {MAX_REDIRECTS} redirects")
 
 
+def _progress_total(content_length: str | None) -> int | None:
+    if content_length is None:
+        return None
+
+    # Allow up to 20 significant digits (enough for a 64-bit byte count).
+    match = re.fullmatch(r"0*([0-9]{1,20})", content_length.strip(" \t"))
+    if match:
+        return int(match[1])
+
+    logging.getLogger(__name__).warning("Ignoring invalid Content-Length; download size unknown.")
+    return None
+
+
 def download_destination(url: str, target_dir: Path) -> Path:
     """Return the validated local path without starting a download."""
     _require_allowed_url(url, "Refusing download from")
@@ -154,7 +168,7 @@ def download_gme(url: str, target_dir: Path) -> Path:
     try:
         with requests.Session() as session, _open_download_stream(session, url) as resp:
             resp.raise_for_status()
-            total = int(resp.headers.get("content-length", 0))
+            total = _progress_total(resp.headers.get("content-length"))
 
             with os.fdopen(fd_to_close, "wb") as f, tqdm(
                 desc=dest.name,
@@ -162,7 +176,7 @@ def download_gme(url: str, target_dir: Path) -> Path:
                 unit="B",
                 unit_scale=True,
                 unit_divisor=PROGRESS_UNIT_DIVISOR,
-                bar_format=PROGRESS_BAR_FORMAT,
+                bar_format=PROGRESS_BAR_FORMAT if total is not None else None,
             ) as bar:
                 fd_to_close = None
                 for chunk in resp.iter_content(chunk_size=STREAM_CHUNK_SIZE):

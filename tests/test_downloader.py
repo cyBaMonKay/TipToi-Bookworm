@@ -126,11 +126,43 @@ class DownloadFilenameSafetyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             download_gme("https://ravensburger.cloud/files/game.gme", Path(tmp))
 
+        self.assertEqual(mock_tqdm.call_args.kwargs["total"], 3)
         self.assertEqual(
             mock_tqdm.call_args.kwargs["bar_format"],
             downloader.PROGRESS_BAR_FORMAT,
         )
         self.assertIn("{remaining}", downloader.PROGRESS_BAR_FORMAT)
+
+    @patch("bookworm.downloader.tqdm")
+    @patch("bookworm.downloader.requests.Session.get")
+    def test_missing_content_length_is_distinct_from_zero(self, mock_get, mock_tqdm):
+        for headers, body, total in [({}, b"abc", None), ({"content-length": "0"}, b"", 0)]:
+            with self.subTest(headers=headers), tempfile.TemporaryDirectory() as tmp:
+                response = FakeDownloadResponse(body=body)
+                response.headers = headers
+                mock_get.return_value = response
+
+                dest = download_gme(OFFICIAL_URL, Path(tmp))
+
+                self.assertEqual(mock_tqdm.call_args.kwargs["total"], total)
+                self.assertEqual(dest.read_bytes(), body)
+
+    @patch("bookworm.downloader.tqdm")
+    @patch("bookworm.downloader.requests.Session.get")
+    def test_malformed_content_length_warns_and_streams_without_total(self, mock_get, mock_tqdm):
+        for value in ("oops", "", "-1", "1_000", "9" * 5000):
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as tmp:
+                response = FakeDownloadResponse(chunks=[b"ab", b"c"])
+                response.headers["content-length"] = value
+                mock_get.return_value = response
+
+                with self.assertLogs(downloader.__name__, level="WARNING") as logs:
+                    dest = download_gme(OFFICIAL_URL, Path(tmp))
+
+                self.assertIn("Content-Length", logs.output[0])
+                self.assertIsNone(mock_tqdm.call_args.kwargs["total"])
+                self.assertIsNone(mock_tqdm.call_args.kwargs["bar_format"])
+                self.assertEqual(dest.read_bytes(), b"abc")
 
     @patch("bookworm.downloader.requests.Session.get")
     def test_interrupted_stream_never_leaves_final_or_temp_file(self, mock_get):
