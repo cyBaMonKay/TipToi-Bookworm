@@ -8,7 +8,7 @@ The program loads the product catalog from the [Ravensburger TipToi audio files 
 
 Downloads use HTTPS and are restricted to Ravensburger domains (`ravensburger.cloud`, `ravensburger.de`, and `ravensburger.info`), including their subdomains. Redirects are checked against the same restriction.
 
-If you select a link whose host cannot be parsed, the program skips it and returns to search without prompting for a download.
+Search results flag non-HTTPS links. If you select one, or a link with an unofficial or unreadable host, the program warns you and returns to search without asking for confirmation.
 
 ## Run
 

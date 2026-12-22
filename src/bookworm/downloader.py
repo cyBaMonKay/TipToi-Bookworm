@@ -83,15 +83,19 @@ def _validate_gme_filename(filename: str) -> None:
         raise ValueError(f"Refusing download: expected a .gme file, got {filename!r}")
 
 
-def is_official_source(url: str) -> bool:
-    """Return True if *url* is hosted on an official Ravensburger domain."""
-    host = urlsplit(url).hostname or ""
+def _is_official_host(host: str) -> bool:
     return any(host == allowed or host.endswith("." + allowed) for allowed in ALLOWED_HOSTS)
+
+
+def is_official_source(url: str) -> bool:
+    """Return True if *url* uses HTTPS on an official Ravensburger domain."""
+    parts = urlsplit(url)
+    return parts.scheme == ALLOWED_SCHEME and _is_official_host(parts.hostname or "")
 
 
 def _require_allowed_url(url: str, refusal: str) -> None:
     parts = urlsplit(url)
-    if not is_official_source(url):
+    if not _is_official_host(parts.hostname or ""):
         raise ValueError(f"{refusal} non-official host: {parts.hostname or url}")
     if parts.scheme != ALLOWED_SCHEME:
         raise ValueError(f"{refusal} non-HTTPS URL: {url}")

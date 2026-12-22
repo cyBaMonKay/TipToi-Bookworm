@@ -271,6 +271,26 @@ class BookwormInteractiveLoopTests(unittest.TestCase):
         self.assertIn("Download? [y/N]", out.getvalue())
         self.assertNotIn("already exists", out.getvalue())
 
+    def test_non_https_link_is_flagged_and_skipped_without_confirmation(self):
+        url = "http://cdn.ravensburger.de/book.gme?data=tracking"
+        products = [{"title": "Book", "number": "", "gme": url}]
+        with (
+            patch.object(bw, "_load_catalog", return_value=products),
+            patch.object(bw, "download_gme") as download,
+            patch("sys.stdin", io.StringIO("book\n1\nq\n")),
+            patch("sys.stdout", new_callable=io.StringIO) as out,
+        ):
+            code = bw._run_interactive()
+
+        self.assertEqual(code, bw.EXIT_OK)
+        listing, selected = out.getvalue().split("  Selected:")
+        self.assertIn("non-HTTPS", listing)
+        self.assertIn("Skipped", selected)
+        self.assertNotIn("tracking", out.getvalue())
+        self.assertNotIn("Download failed", selected)
+        self.assertNotIn("[y/N]", selected)
+        download.assert_not_called()
+
     def test_malformed_host_does_not_interrupt_search_or_expose_the_url(self):
         valid = "https://ravensburger.cloud/story.gme"
         products = [

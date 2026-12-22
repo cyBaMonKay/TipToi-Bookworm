@@ -43,6 +43,7 @@ class _SourceInfo(NamedTuple):
     official: bool
     host: str | None
     filename: str
+    non_https: bool = False
 
 
 def _ensure_src_on_path() -> None:
@@ -63,7 +64,7 @@ if __name__ != "__main__":
     _self = sys.modules.pop(__name__, None)
     try:
         from bookworm.catalog import fetch_catalog
-        from bookworm.downloader import download_destination, download_gme, is_official_source
+        from bookworm.downloader import ALLOWED_SCHEME, download_destination, download_gme, is_official_source
         from bookworm.types import Product
     finally:
         if _self is not None:
@@ -71,7 +72,7 @@ if __name__ != "__main__":
     del _self
 else:
     from bookworm.catalog import fetch_catalog
-    from bookworm.downloader import download_destination, download_gme, is_official_source
+    from bookworm.downloader import ALLOWED_SCHEME, download_destination, download_gme, is_official_source
     from bookworm.types import Product
 
 
@@ -134,7 +135,8 @@ def _source_info(url: str) -> _SourceInfo:
         official = is_official_source(url)
     except ValueError:
         return _SourceInfo(False, None, "")
-    return _SourceInfo(official, host, unquote(parts.path.rsplit("/", 1)[-1]))
+    filename = unquote(parts.path.rsplit("/", 1)[-1])
+    return _SourceInfo(official, host, filename, parts.scheme != ALLOWED_SCHEME)
 
 
 def _result_labels(results: list[Product]) -> list[str]:
@@ -143,15 +145,16 @@ def _result_labels(results: list[Product]) -> list[str]:
         for item in results
     ]
     label_counts = Counter(labels)
-    sources = {
-        i: _source_info(results[i]["gme"])
-        for i, label in enumerate(labels) if label_counts[label] > 1
-    }
-    filename_counts = Counter((labels[i], source.filename) for i, source in sources.items())
-    for i, source in sources.items():
+    sources = [_source_info(item["gme"]) for item in results]
+    filename_counts = Counter((labels[i], source.filename) for i, source in enumerate(sources))
+    for i, source in enumerate(sources):
         label = labels[i]
         name = source.filename
-        if not source.official:
+        if source.non_https:
+            detail = f"non-HTTPS link {i + 1}"
+        elif label_counts[label] == 1:
+            continue
+        elif not source.official:
             host = source.host or "Unknown host"
             detail = f"{host} (unofficial link {i + 1})"
         elif name and name.isprintable() and filename_counts[label, name] == 1:
@@ -200,7 +203,10 @@ def _confirm_and_download(chosen: Product, label: str) -> bool:
         host = source.host or "This URL"
         warning = _stdout_text("\u26a0", "[WARNING]")
         dash = _stdout_text("\u2014", "-")
-        print(f"  {warning} Skipped {dash} {_stdout_text(host)} is not an official Ravensburger domain.\n")
+        if source.non_https:
+            print(f"  {warning} Skipped {dash} downloads require HTTPS.\n")
+        else:
+            print(f"  {warning} Skipped {dash} {_stdout_text(host)} is not an official Ravensburger domain.\n")
         return True
 
     print(f"  URL:      {_stdout_text(chosen['gme'])}")

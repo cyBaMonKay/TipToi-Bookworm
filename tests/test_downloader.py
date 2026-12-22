@@ -22,10 +22,12 @@ OFFICIAL_URL = "https://ravensburger.cloud/files/game.gme"
 
 
 class DownloadFilenameSafetyTests(unittest.TestCase):
-    def test_official_source_host_validation_matrix(self):
+    def test_official_source_validation_matrix(self):
         cases = [
             ("https://ravensburger.cloud/files/game.gme", True, "exact host match"),
             ("https://cdn.ravensburger.de/files/game.gme", True, "subdomain match"),
+            ("http://ravensburger.cloud/files/game.gme", False, "plaintext URL"),
+            ("//cdn.ravensburger.de/files/game.gme", False, "missing scheme"),
             ("https://RAVENSBURGER.CLOUD/files/game.gme", True, "uppercase host handling"),
             ("https://ravensburger.cloud./files/game.gme", False, "trailing-dot host behavior"),
             ("https://evilravensburger.cloud/files/game.gme", False, "disallowed lookalike"),
