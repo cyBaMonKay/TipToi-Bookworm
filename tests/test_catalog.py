@@ -23,6 +23,7 @@ from bookworm.catalog import (
     _fetch_categories,
     _fetch_products_from_category,
     _get_previous_sibling_text,
+    _sanitize_title,
     _unique_number_or_empty,
 )
 from bookworm.downloader import is_official_source
@@ -347,31 +348,38 @@ class _CloseAwareSession:
 
 
 class CatalogSessionCleanupTests(unittest.TestCase):
-    def test_closes_all_created_sessions_and_clears_thread_local(self):
+    def test_closes_all_created_sessions_and_never_reuses_them_in_a_later_load(self):
         sessions = []
+        fetch_sessions = []
 
         def _session_factory():
             session = _CloseAwareSession()
             sessions.append(session)
             return session
 
-        with patch("bookworm.catalog._build_session", side_effect=_session_factory):
+        def _fetch_products(session, _category):
+            fetch_sessions.append((session, session.closed))
+            return []
+
+        with patch("bookworm.catalog.build_session", side_effect=_session_factory):
             with patch("bookworm.catalog._fetch_categories", return_value=[{"title": "Cat", "url": "https://example.test/cat"}]):
-                with patch("bookworm.catalog._fetch_products_from_category", return_value=[]):
+                with patch("bookworm.catalog._fetch_products_from_category", side_effect=_fetch_products):
                     from bookworm import catalog as catalog_module
 
-                    products = catalog_module.fetch_catalog()
+                    loads = [catalog_module.fetch_catalog() for _ in range(2)]
 
-        self.assertEqual(products, [])
-        self.assertGreaterEqual(len(sessions), 2)
+        self.assertEqual(loads, [[], []])
+        (first, first_was_closed), (second, second_was_closed) = fetch_sessions
+        self.assertIsNot(first, second)
+        self.assertFalse(first_was_closed or second_was_closed)
+        self.assertGreaterEqual(len(sessions), 4)
         self.assertTrue(all(session.closed for session in sessions))
-        self.assertFalse(hasattr(catalog_module._thread_local, "session"))
 
 
 class CatalogInterruptTests(unittest.TestCase):
     def setUp(self):
         self.sessions = []
-        patcher = patch("bookworm.catalog._build_session", side_effect=self._new_session)
+        patcher = patch("bookworm.catalog.build_session", side_effect=self._new_session)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -685,6 +693,20 @@ class GetPreviousSiblingTextTests(unittest.TestCase):
                 return "stripped"
 
         self.assertEqual(_get_previous_sibling_text(_HasStrip()), "stripped")
+
+
+class SanitizeTitleTests(unittest.TestCase):
+    def test_removes_labels_regardless_of_case_and_misspelling(self):
+        for raw in (
+            "tiptoi\u00ae Audiodatei Story 00758",
+            "TIPTOI\u00ae\xa0audiodatei Story",
+            "Tiptoi\u00ae  AUDIOATEI  Story",
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(_sanitize_title(raw), "Story")
+
+    def test_keeps_words_that_only_contain_a_label(self):
+        self.assertEqual(_sanitize_title("Audiodateien Story"), "Audiodateien Story")
 
 
 class UniqueNumberOrEmptyTests(unittest.TestCase):

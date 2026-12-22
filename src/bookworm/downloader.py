@@ -10,6 +10,8 @@ from urllib.parse import urljoin, urlsplit
 import requests
 from tqdm import tqdm
 
+from bookworm.http_session import build_session
+
 ALLOWED_HOSTS = ("ravensburger.cloud", "ravensburger.de", "ravensburger.info")
 ALLOWED_SCHEME = "https"
 MAX_REDIRECTS = 5
@@ -152,7 +154,10 @@ def download_destination(url: str, target_dir: Path) -> Path:
 def download_gme(url: str, target_dir: Path) -> Path:
     """Download a .gme file to *target_dir* and return the resulting path.
 
-    The URL and every redirect target must use HTTPS on an official host.
+    *target_dir* is created if needed. The URL and every redirect target must
+    use HTTPS on an official host. Requests that fail before the transfer starts
+    are retried with backoff (see bookworm.http_session); a transfer that breaks
+    off midway is not.
     """
     dest = download_destination(url, target_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -166,7 +171,7 @@ def download_gme(url: str, target_dir: Path) -> Path:
     cleanup_needed = True
 
     try:
-        with requests.Session() as session, _open_download_stream(session, url) as resp:
+        with build_session() as session, _open_download_stream(session, url) as resp:
             resp.raise_for_status()
             total = _progress_total(resp.headers.get("content-length"))
 

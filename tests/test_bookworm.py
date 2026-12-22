@@ -1,5 +1,7 @@
-import importlib.util
 import io
+import os
+import runpy
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -8,87 +10,110 @@ from unittest.mock import patch
 
 import requests
 
-from support import FakeDownloadResponse, FakeHtmlSession, ScriptedTransport, redirect_route
+from support import FakeDownloadResponse, FakeHtmlSession, ScriptedTransport, ensure_src_on_path, redirect_route
 
+ensure_src_on_path()
 
-def _load_bookworm_script():
-    """Load bookworm.py by file path to avoid collision with the src/bookworm/ package."""
-    repo_root = Path(__file__).resolve().parents[1]
-    spec = importlib.util.spec_from_file_location("bookworm_script", repo_root / "bookworm.py")
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules["bookworm_script"] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
-bw = _load_bookworm_script()
-
+import bookworm.cli as bw
 from bookworm.catalog import _fetch_products_from_category
 import bookworm.catalog as catalog
 
+LAUNCHER = Path(__file__).resolve().parents[1] / "bookworm.py"
+SRC_PATH = str(LAUNCHER.parent / "src")
 
-class BookwormPathBootstrapTests(unittest.TestCase):
-    def test_inserts_src_path_when_missing(self):
-        src_path = str(Path(bw.__file__).resolve().parent / "src")
-        fake_path = ["C:/tmp/site-packages", "C:/tmp/project"]
 
-        with patch.object(bw.sys, "path", fake_path):
-            bw._ensure_src_on_path()
+class LauncherTests(unittest.TestCase):
+    def test_moves_src_path_to_the_front_exactly_once(self):
+        ensure_launcher_src_on_path = runpy.run_path(str(LAUNCHER))["_ensure_src_on_path"]
+        for initial, expected in (
+            (["/site-packages", "/project"], [SRC_PATH, "/site-packages", "/project"]),
+            (["/project", SRC_PATH, "/site-packages", SRC_PATH], [SRC_PATH, "/project", "/site-packages"]),
+        ):
+            with self.subTest(initial=initial), patch.object(sys, "path", list(initial)):
+                ensure_launcher_src_on_path()
 
-        self.assertEqual(fake_path[0], src_path)
-        self.assertEqual(fake_path.count(src_path), 1)
+                self.assertEqual(sys.path, expected)
 
-    def test_does_not_duplicate_src_path_when_already_present(self):
-        src_path = str(Path(bw.__file__).resolve().parent / "src")
-        fake_path = ["C:/tmp/site-packages", src_path, "C:/tmp/project"]
+    def test_runs_from_any_directory_even_when_src_is_on_pythonpath(self):
+        for pythonpath in (None, SRC_PATH):
+            env = dict(os.environ)
+            env.pop("PYTHONPATH", None)
+            if pythonpath:
+                env["PYTHONPATH"] = pythonpath
+            with self.subTest(pythonpath=pythonpath), tempfile.TemporaryDirectory() as tmp:
+                result = subprocess.run(
+                    [sys.executable, str(LAUNCHER), "--help"],
+                    cwd=tmp,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                )
 
-        with patch.object(bw.sys, "path", fake_path):
-            bw._ensure_src_on_path()
-
-        self.assertEqual(fake_path.count(src_path), 1)
-        self.assertEqual(fake_path, ["C:/tmp/site-packages", src_path, "C:/tmp/project"])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("usage: python bookworm.py", result.stdout)
 
 
 class BookwormMainBehaviorTests(unittest.TestCase):
     def test_help_mode_prints_usage_and_exits_cleanly(self):
-        out = io.StringIO()
+        with (
+            patch.object(bw, "_run_interactive") as mock_run,
+            patch("sys.stdout", new_callable=io.StringIO) as out,
+        ):
+            code = bw.main(["--help"])
 
-        with patch.object(bw.sys, "argv", ["bookworm.py", "--help"]):
-            with patch("sys.stdout", new=out):
-                code = bw.main()
+        self.assertEqual(code, bw.EXIT_OK)
+        self.assertIn("usage: python bookworm.py [-h] [-o DIR]", out.getvalue())
+        self.assertIn("--output-dir DIR", out.getvalue())
+        self.assertIn("exit codes:", out.getvalue())
+        mock_run.assert_not_called()
 
-        self.assertEqual(code, 0)
-        self.assertIn("Usage:", out.getvalue())
-        self.assertIn("python bookworm.py [--help]", out.getvalue())
-        self.assertIn("Exit codes:", out.getvalue())
+    def test_rejects_invalid_arguments_without_starting_session(self):
+        for argv, error in (
+            (["--foo"], "unrecognized arguments: --foo"),
+            (["extra"], "unrecognized arguments: extra"),
+            (["--output-dir"], "expected one argument"),
+            (["-o", __file__], "not a directory"),
+        ):
+            with (
+                self.subTest(argv=argv),
+                patch.object(bw, "_run_interactive") as mock_run,
+                patch("sys.stderr", new_callable=io.StringIO) as err,
+            ):
+                code = bw.main(argv)
 
-    def test_non_help_mode_delegates_to_run_interactive(self):
-        with patch.object(bw.sys, "argv", ["bookworm.py"]):
-            with patch.object(bw, "_run_interactive", return_value=0) as mock_run:
-                code = bw.main()
+            self.assertEqual(code, bw.EXIT_USAGE)
+            self.assertIn(error, err.getvalue())
+            mock_run.assert_not_called()
 
-        self.assertEqual(code, 0)
-        mock_run.assert_called_once_with()
+    def test_output_dir_option_is_passed_to_the_session(self):
+        for argv, expected in (
+            ([], bw.DEFAULT_OUTPUT_DIR),
+            (["-o", "downloads"], Path("downloads")),
+            (["--output-dir=~/tiptoi"], Path("~/tiptoi").expanduser()),
+        ):
+            with self.subTest(argv=argv), patch.object(bw, "_run_interactive", return_value=0) as mock_run:
+                code = bw.main(argv)
+
+            self.assertEqual(code, bw.EXIT_OK)
+            mock_run.assert_called_once_with(expected)
 
     def test_non_help_mode_returns_integer_from_run_interactive(self):
-        with patch.object(bw.sys, "argv", ["bookworm.py"]):
-            with patch.object(bw, "_run_interactive", return_value=7) as mock_run:
-                code = bw.main()
+        with patch.object(bw, "_run_interactive", return_value=7) as mock_run:
+            code = bw.main([])
 
         self.assertEqual(code, 7)
-        mock_run.assert_called_once_with()
+        mock_run.assert_called_once_with(bw.DEFAULT_OUTPUT_DIR)
 
     def test_non_help_mode_normalizes_system_exit_code(self):
-        with patch.object(bw.sys, "argv", ["bookworm.py"]):
-            with patch.object(bw, "_run_interactive", side_effect=SystemExit("boom")):
-                code = bw.main()
+        with patch.object(bw, "_run_interactive", side_effect=SystemExit("boom")):
+            code = bw.main([])
 
         self.assertEqual(code, 1)
 
     def test_non_help_mode_returns_interrupted_code_for_keyboard_interrupt(self):
-        with patch.object(bw.sys, "argv", ["bookworm.py"]):
-            with patch.object(bw, "_run_interactive", side_effect=KeyboardInterrupt):
-                code = bw.main()
+        with patch.object(bw, "_run_interactive", side_effect=KeyboardInterrupt):
+            code = bw.main([])
 
         self.assertEqual(code, bw.EXIT_INTERRUPTED)
 
@@ -147,7 +172,7 @@ class EditionSearchRegressionTests(unittest.TestCase):
         listing = out.getvalue().split("  Selected:")[0].splitlines()
         self.assertIn(f"    [1] {title} \u2014 {title}.gme", listing)
         self.assertIn(f"    [2] {title} \u2014 Mein_gro\u00dfer_Adventskalender_RL.gme", listing)
-        download.assert_called_once_with(revised, Path.cwd())
+        download.assert_called_once_with(revised, bw.DEFAULT_OUTPUT_DIR)
 
     def test_keeps_one_row_per_matching_url_without_losing_search_aliases(self):
         first = {"title": "Story", "number": "", "gme": "https://ravensburger.cloud/story.gme"}
@@ -242,12 +267,11 @@ class BookwormInteractiveLoopTests(unittest.TestCase):
             for answer in ("", "y"):
                 with (
                     self.subTest(answer=answer),
-                    patch.object(Path, "cwd", return_value=target.parent),
                     patch("requests.Session.get", return_value=FakeDownloadResponse(chunks=[b"new"])) as get,
                     patch("sys.stdin", io.StringIO(answer + "\n")),
                     patch("sys.stdout", new_callable=io.StringIO) as out,
                 ):
-                    bw._confirm_and_download(product, "Book")
+                    bw._confirm_and_download(product, "Book", target.parent)
                     self.assertRegex(
                         out.getvalue(),
                         r"Warning: .*My Book_\.gme already exists.*\s+Overwrite\? \[y/N\]",
@@ -262,14 +286,28 @@ class BookwormInteractiveLoopTests(unittest.TestCase):
         product = {"title": "Book", "number": "", "gme": "https://ravensburger.cloud/book.gme"}
         with (
             tempfile.TemporaryDirectory() as tmp,
-            patch.object(Path, "cwd", return_value=Path(tmp)),
             patch("sys.stdin", io.StringIO("\n")),
             patch("sys.stdout", new_callable=io.StringIO) as out,
         ):
-            bw._confirm_and_download(product, "Book")
+            bw._confirm_and_download(product, "Book", Path(tmp))
 
         self.assertIn("Download? [y/N]", out.getvalue())
         self.assertNotIn("already exists", out.getvalue())
+
+    def test_output_dir_option_saves_into_a_new_directory(self):
+        products = [{"title": "Book", "number": "12345", "gme": "https://ravensburger.cloud/files/book.gme"}]
+        with tempfile.TemporaryDirectory() as tmp:
+            output_dir = Path(tmp) / "new" / "dir"
+            with (
+                patch.object(bw, "_load_catalog", return_value=products),
+                patch("requests.Session.get", return_value=FakeDownloadResponse(chunks=[b"GAME"])),
+                patch("builtins.input", side_effect=["book", "1", "y", "q"]),
+                patch("sys.stdout", new_callable=io.StringIO),
+            ):
+                code = bw.main(["--output-dir", str(output_dir)])
+
+            self.assertEqual(code, bw.EXIT_OK)
+            self.assertEqual((output_dir / "book.gme").read_bytes(), b"GAME")
 
     def test_non_https_link_is_flagged_and_skipped_without_confirmation(self):
         url = "http://cdn.ravensburger.de/book.gme?data=tracking"
@@ -309,7 +347,7 @@ class BookwormInteractiveLoopTests(unittest.TestCase):
         self.assertIn("Unknown host (unofficial link 1)", out.getvalue())
         self.assertIn("Skipped \u2014 This URL", out.getvalue())
         self.assertNotIn("tracking", out.getvalue())
-        download.assert_called_once_with(valid, Path.cwd())
+        download.assert_called_once_with(valid, bw.DEFAULT_OUTPUT_DIR)
 
     def test_download_statuses_use_markers_supported_by_stdout(self):
         products = [
@@ -499,15 +537,14 @@ class BookwormInteractiveLoopTests(unittest.TestCase):
         url = "https://ravensburger.cloud/files/book.gme"
         products = [{"title": "Book", "number": "12345", "gme": url}]
         with (
-            patch.object(bw.sys, "argv", ["bookworm.py"]),
             patch.object(bw, "_load_catalog", return_value=products),
             patch("builtins.input", side_effect=["book", "1", "y"]),
             patch.object(bw, "download_gme", side_effect=KeyboardInterrupt) as download,
             patch("sys.stdout", new_callable=io.StringIO) as out,
         ):
-            code = bw.main()
+            code = bw.main([])
 
-        download.assert_called_once_with(url, Path.cwd())
+        download.assert_called_once_with(url, bw.DEFAULT_OUTPUT_DIR)
         self.assertEqual(code, 130)
         self.assertIn("Bye!", out.getvalue())
 

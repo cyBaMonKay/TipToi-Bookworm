@@ -1,5 +1,8 @@
+import os
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -16,6 +19,7 @@ from support import (
 ensure_src_on_path()
 
 import bookworm.downloader as downloader
+import bookworm.http_session as http_session
 from bookworm.downloader import download_gme, is_official_source
 
 OFFICIAL_URL = "https://ravensburger.cloud/files/game.gme"
@@ -342,6 +346,63 @@ class DownloadTransportPolicyTests(unittest.TestCase):
                         self.assertEqual(list(target_dir.iterdir()), [])
 
                 self.assertEqual(len(transport.calls), downloader.MAX_REDIRECTS + 1)
+
+
+class _StatusSequenceHandler(BaseHTTPRequestHandler):
+    """Answers each GET with the server's next status; 200 carries a payload."""
+
+    def do_GET(self):
+        self.server.paths.append(self.path)
+        status = self.server.statuses.pop(0)
+        body = b"GAME" if status == 200 else b""
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_args):
+        pass
+
+
+class DownloadRetryTests(unittest.TestCase):
+    """Run the real urllib3 retry logic against a local server."""
+
+    def _serve(self, *statuses):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _StatusSequenceHandler)
+        server.statuses = list(statuses)
+        server.paths = []
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        for patcher in (
+            patch.multiple(downloader, ALLOWED_HOSTS=("127.0.0.1",), ALLOWED_SCHEME="http"),
+            patch.dict(os.environ, {"no_proxy": "127.0.0.1", "NO_PROXY": "127.0.0.1"}),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return server, f"http://127.0.0.1:{server.server_port}/files/game.gme"
+
+    def test_retries_transient_server_error(self):
+        server, url = self._serve(503, 200)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = download_gme(url, Path(tmp))
+            self.assertEqual(dest.read_bytes(), b"GAME")
+
+        self.assertEqual(server.paths, ["/files/game.gme"] * 2)
+
+    def test_gives_up_after_max_retries_without_leaving_files(self):
+        server, url = self._serve(503, 503)
+
+        with (
+            patch.object(http_session, "MAX_RETRIES", 1),
+            tempfile.TemporaryDirectory() as tmp,
+        ):
+            with self.assertRaises(requests.exceptions.RetryError):
+                download_gme(url, Path(tmp))
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+        self.assertEqual(len(server.paths), 2)
 
 
 if __name__ == "__main__":

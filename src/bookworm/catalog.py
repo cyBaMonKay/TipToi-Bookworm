@@ -7,19 +7,19 @@ from urllib.parse import parse_qs, urldefrag, urljoin, urlsplit
 
 import requests
 from bs4 import BeautifulSoup, Tag
-from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
 
 from bookworm.downloader import MAX_REDIRECTS, _require_allowed_url
+from bookworm.http_session import build_session
 from bookworm.types import Product
 
 CATALOG_URL = "https://service.ravensburger.de/tiptoi%C2%AE/tiptoi%C2%AE_Audiodateien"
 CONNECT_TIMEOUT = 10
 READ_TIMEOUT = 45
 REQUEST_TIMEOUT = (CONNECT_TIMEOUT, READ_TIMEOUT)
-MAX_RETRIES = 4
 MAX_WORKERS = 8
 ARTICLE_NUMBER_PATTERN = r"(?<!\d)\d{5}(?!\d)"
+# Labels removed from category titles; the official page sometimes misspells "Audiodatei" as "Audioatei".
+TITLE_LABEL_PATTERN = re.compile(r"\btiptoi\u00ae|\bAudiod?atei\b", re.IGNORECASE)
 GME_LINK_PATTERN = re.compile(r"\.gme", re.IGNORECASE)
 SAFELINKS_HOST = "safelinks.protection.outlook.com"
 SAFELINKS_TARGET_PARAM = "url"
@@ -77,34 +77,8 @@ def _close_sessions(sessions):
 
 def _get_thread_session(sessions):
     if not hasattr(_thread_local, "session"):
-        _thread_local.session = sessions.add(_build_session())
+        _thread_local.session = sessions.add(build_session())
     return _thread_local.session
-
-
-def _build_session():
-    session = requests.Session()
-    retry = Retry(
-        total=MAX_RETRIES,
-        connect=MAX_RETRIES,
-        read=MAX_RETRIES,
-        status=MAX_RETRIES,
-        backoff_factor=1.0,
-        status_forcelist=(429, 500, 502, 503, 504),
-        allowed_methods=("GET",),
-    )
-    adapter = HTTPAdapter(max_retries=retry)
-    session.mount("https://", adapter)
-    session.mount("http://", adapter)
-    session.headers.update(
-        {
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/123.0.0.0 Safari/537.36"
-            )
-        }
-    )
-    return session
 
 
 def fetch_catalog(on_progress=None, on_warning=None) -> list[Product]:
@@ -120,7 +94,7 @@ def fetch_catalog(on_progress=None, on_warning=None) -> list[Product]:
     requests cannot be aborted. Sessions are closed only after no fetch uses them.
     """
     sessions = _CatalogSessions()
-    session = sessions.add(_build_session())
+    session = sessions.add(build_session())
 
     try:
         categories = _fetch_categories(session, on_warning=on_warning)
@@ -170,9 +144,6 @@ def fetch_catalog(on_progress=None, on_warning=None) -> list[Product]:
             products.extend(products_by_index.get(i, []))
         return products
     finally:
-        if hasattr(_thread_local, "session"):
-            delattr(_thread_local, "session")
-
         # If the wait above was interrupted (e.g. a second Ctrl+C), the last
         # running fetch closes the sessions when it finishes.
         sessions.close_when_idle()
@@ -239,9 +210,8 @@ def _fetch_categories(session, on_warning=None):
 
 def _sanitize_title(raw_title):
     title = re.sub(rf"\s{ARTICLE_NUMBER_PATTERN}.*$", "", raw_title)
-    for remove in ("tiptoi\u00ae", "Audiodatei", "Audioatei", "\xa0"):
-        title = title.replace(remove, " " if remove == "\xa0" else "")
-    return title.strip()
+    title = TITLE_LABEL_PATTERN.sub(" ", title)
+    return " ".join(title.split())
 
 
 def _extract_numbers(raw_title):
