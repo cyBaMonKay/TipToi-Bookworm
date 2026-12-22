@@ -10,6 +10,7 @@ from bs4 import BeautifulSoup, Tag
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+from bookworm.downloader import MAX_REDIRECTS, _require_allowed_url
 from bookworm.types import Product
 
 CATALOG_URL = "https://service.ravensburger.de/tiptoi%C2%AE/tiptoi%C2%AE_Audiodateien"
@@ -177,8 +178,29 @@ def fetch_catalog(on_progress=None, on_warning=None) -> list[Product]:
         sessions.close_when_idle()
 
 
+def _get_official_page(session, url):
+    """GET *url*, following at most MAX_REDIRECTS redirects manually.
+
+    The URL and every redirect target must use HTTPS on an official host
+    (the downloader's policy); a disallowed URL raises ValueError before it
+    is requested.
+    """
+    _require_allowed_url(url, "Refusing catalog request to")
+    for _ in range(MAX_REDIRECTS + 1):
+        resp = session.get(url, timeout=REQUEST_TIMEOUT, allow_redirects=False)
+        location = session.get_redirect_target(resp)
+        if location is None:
+            return resp
+
+        resp.close()
+        url = urljoin(url, location)
+        _require_allowed_url(url, "Refusing catalog redirect to")
+
+    raise requests.TooManyRedirects(f"Exceeded {MAX_REDIRECTS} redirects")
+
+
 def _fetch_categories(session, on_warning=None):
-    resp = session.get(CATALOG_URL, timeout=REQUEST_TIMEOUT)
+    resp = _get_official_page(session, CATALOG_URL)
     resp.raise_for_status()
     soup = BeautifulSoup(resp.text, "html.parser")
     links = soup.find_all("a", class_="mt-listing-detailed-subpage-title")
@@ -195,6 +217,12 @@ def _fetch_categories(session, on_warning=None):
                 on_warning(f"Skipping category '{title}': {exc}")
             continue
         if not url.startswith(("http://", "https://")):
+            continue
+        try:
+            _require_allowed_url(url, "Refusing catalog request to")
+        except ValueError as exc:
+            if on_warning:
+                on_warning(f"Skipping category '{title}': {exc}")
             continue
         categories.append({"title": title, "url": url})
     if not categories and on_warning:
@@ -333,7 +361,7 @@ def _extract_number_from_link(link, gme_url, base_url) -> str | None:
 def _fetch_products_from_category(session, category) -> list[Product]:
     title = _sanitize_title(category["title"])
 
-    resp = session.get(category["url"], timeout=REQUEST_TIMEOUT)
+    resp = _get_official_page(session, category["url"])
     resp.raise_for_status()
     soup = BeautifulSoup(resp.text, "html.parser")
     gme_links = _collect_gme_links(soup, resp.url)

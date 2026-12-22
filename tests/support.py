@@ -23,6 +23,9 @@ class FakeTextResponse:
             raise self._status_error
         return None
 
+    def close(self):
+        pass
+
 
 class FakeHtmlSession:
     def __init__(self, html, url="https://service.ravensburger.de/cat"):
@@ -30,16 +33,19 @@ class FakeHtmlSession:
         self._url = url
         self.calls = []
 
-    def get(self, url, timeout=None):
+    def get(self, url, timeout=None, allow_redirects=True):
         self.calls.append(url)
         return FakeTextResponse(self._html, self._url)
+
+    def get_redirect_target(self, _resp):
+        return None
 
 
 class RaisingSession:
     def __init__(self, exc):
         self._exc = exc
 
-    def get(self, _url, timeout=None):
+    def get(self, _url, timeout=None, allow_redirects=True):
         raise self._exc
 
 

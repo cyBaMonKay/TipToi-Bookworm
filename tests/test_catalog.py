@@ -530,24 +530,60 @@ class CatalogWarningTests(unittest.TestCase):
         )
         self.assertEqual(warnings, ["Skipping category 'Moved': Invalid IPv6 URL"])
 
+    def test_skips_category_whose_page_redirects_off_site_without_requesting_it(self):
+        from bookworm import catalog as catalog_module
+
+        transport = ScriptedTransport({
+            catalog_module.CATALOG_URL: payload_route(
+                b'<a class="mt-listing-detailed-subpage-title" href="/off-site" title="Off">O</a>'
+                b'<a class="mt-listing-detailed-subpage-title" href="/plain" title="Plain">P</a>'
+                b'<a class="mt-listing-detailed-subpage-title" href="/working" title="Working">W</a>'
+            ),
+            "https://service.ravensburger.de/off-site": redirect_route("https://evil.example/cat"),
+            "https://service.ravensburger.de/plain": redirect_route("http://service.ravensburger.de/cat"),
+            "https://service.ravensburger.de/working": redirect_route("/final"),
+            "https://service.ravensburger.de/final": payload_route(
+                b'<a href="https://ravensburger.cloud/book.gme">Book 12345</a>'
+            ),
+        })
+        warnings = []
+
+        with patch("requests.adapters.HTTPAdapter.send", new=transport.send):
+            products = catalog_module.fetch_catalog(on_warning=warnings.append)
+
+        self.assertEqual(
+            products,
+            [{"title": "Working", "number": "12345", "gme": "https://ravensburger.cloud/book.gme"}],
+        )
+        self.assertCountEqual(
+            warnings,
+            [
+                "Skipping category 'Off': Refusing catalog redirect to non-official host: evil.example",
+                "Skipping category 'Plain': Refusing catalog redirect to non-HTTPS URL: "
+                "http://service.ravensburger.de/cat",
+            ],
+        )
+        self.assertNotIn("https://evil.example/cat", transport.calls)
+        self.assertNotIn("http://service.ravensburger.de/cat", transport.calls)
+
 
 class FetchCategoriesFilterTests(unittest.TestCase):
     def test_extracts_only_valid_listing_links(self):
         html = '''
         <html><body>
-          <a class="mt-listing-detailed-subpage-title" href="https://example.test/a" title="Alpha">Alpha</a>
+          <a class="mt-listing-detailed-subpage-title" href="https://service.ravensburger.de/a" title="Alpha">Alpha</a>
           <a class="mt-listing-detailed-subpage-title" href="mailto:test@example.test" title="Skip">Skip</a>
-          <a class="other-class" href="https://example.test/ignored" title="Ignored">Ignored</a>
+          <a class="other-class" href="https://service.ravensburger.de/ignored" title="Ignored">Ignored</a>
         </body></html>
         '''
 
-        session = FakeHtmlSession(html, url="https://example.test/listing")
+        session = FakeHtmlSession(html, url="https://service.ravensburger.de/listing")
 
         categories = _fetch_categories(session)
 
         self.assertEqual(
             categories,
-            [{"title": "Alpha", "url": "https://example.test/a"}],
+            [{"title": "Alpha", "url": "https://service.ravensburger.de/a"}],
         )
 
     def test_resolves_relative_hrefs_against_listing_url(self):
@@ -576,17 +612,17 @@ class FetchCategoriesFilterTests(unittest.TestCase):
           <a class="mt-listing-detailed-subpage-title" href="" title="Empty">Empty</a>
           <a class="mt-listing-detailed-subpage-title" href="   " title="Blank">Blank</a>
           <a class="mt-listing-detailed-subpage-title" title="MissingHref">MissingHref</a>
-          <a class="mt-listing-detailed-subpage-title" href="https://example.test/no-title">No Title</a>
+          <a class="mt-listing-detailed-subpage-title" href="https://service.ravensburger.de/no-title">No Title</a>
         </body></html>
         '''
 
-        session = FakeHtmlSession(html, url="https://example.test/listing")
+        session = FakeHtmlSession(html, url="https://service.ravensburger.de/listing")
 
         categories = _fetch_categories(session)
 
         self.assertEqual(
             categories,
-            [{"title": "", "url": "https://example.test/no-title"}],
+            [{"title": "", "url": "https://service.ravensburger.de/no-title"}],
         )
 
 
@@ -646,7 +682,7 @@ class UniqueNumberOrEmptyTests(unittest.TestCase):
 
 
 class FetchCategoriesDiagnosticsTests(unittest.TestCase):
-    def _make_fake_session(self, html, url="https://example.test/listing"):
+    def _make_fake_session(self, html, url="https://service.ravensburger.de/listing"):
         return FakeHtmlSession(html, url=url)
 
     def test_warns_when_no_category_anchors_found(self):
@@ -661,7 +697,7 @@ class FetchCategoriesDiagnosticsTests(unittest.TestCase):
 
     def test_does_not_warn_when_categories_are_present(self):
         html = '''<html><body>
-          <a class="mt-listing-detailed-subpage-title" href="https://example.test/a" title="Alpha">A</a>
+          <a class="mt-listing-detailed-subpage-title" href="https://service.ravensburger.de/a" title="Alpha">A</a>
         </body></html>'''
         session = self._make_fake_session(html)
         warnings = []
@@ -674,14 +710,49 @@ class FetchCategoriesDiagnosticsTests(unittest.TestCase):
     def test_skips_malformed_category_link_with_warning(self):
         html = '''<html><body>
           <a class="mt-listing-detailed-subpage-title" href="http://[bad" title="Broken">B</a>
-          <a class="mt-listing-detailed-subpage-title" href="https://example.test/a" title="Alpha">A</a>
+          <a class="mt-listing-detailed-subpage-title" href="https://service.ravensburger.de/a" title="Alpha">A</a>
         </body></html>'''
         warnings = []
 
         categories = _fetch_categories(self._make_fake_session(html), on_warning=warnings.append)
 
-        self.assertEqual(categories, [{"title": "Alpha", "url": "https://example.test/a"}])
+        self.assertEqual(categories, [{"title": "Alpha", "url": "https://service.ravensburger.de/a"}])
         self.assertEqual(warnings, ["Skipping category 'Broken': Invalid IPv6 URL"])
+
+    def test_skips_off_site_and_plain_http_category_links_with_warning(self):
+        html = '''<html><body>
+          <a class="mt-listing-detailed-subpage-title" href="https://evil.example/a" title="Off">O</a>
+          <a class="mt-listing-detailed-subpage-title" href="http://service.ravensburger.de/b" title="Plain">P</a>
+          <a class="mt-listing-detailed-subpage-title" href="https://ravensburger.de.evil.example/c" title="Lookalike">L</a>
+          <a class="mt-listing-detailed-subpage-title" href="/d" title="Official">D</a>
+        </body></html>'''
+        session = self._make_fake_session(html)
+        warnings = []
+
+        categories = _fetch_categories(session, on_warning=warnings.append)
+
+        self.assertEqual(categories, [{"title": "Official", "url": "https://service.ravensburger.de/d"}])
+        self.assertEqual(
+            warnings,
+            [
+                "Skipping category 'Off': Refusing catalog request to non-official host: evil.example",
+                "Skipping category 'Plain': Refusing catalog request to non-HTTPS URL: "
+                "http://service.ravensburger.de/b",
+                "Skipping category 'Lookalike': Refusing catalog request to non-official host: "
+                "ravensburger.de.evil.example",
+            ],
+        )
+
+    def test_refuses_off_site_catalog_page_redirect_without_requesting_it(self):
+        from bookworm import catalog as catalog_module
+
+        transport = ScriptedTransport({catalog_module.CATALOG_URL: redirect_route("https://evil.example/")})
+
+        with patch("requests.adapters.HTTPAdapter.send", new=transport.send):
+            with self.assertRaisesRegex(ValueError, "non-official host: evil.example"):
+                catalog_module.fetch_catalog()
+
+        self.assertEqual(transport.calls, [catalog_module.CATALOG_URL])
 
     def test_does_not_raise_when_no_warning_callback_provided(self):
         session = self._make_fake_session("<html><body></body></html>")
