@@ -3,7 +3,7 @@
 import re
 import threading
 from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
-from urllib.parse import parse_qs, urljoin, urlsplit
+from urllib.parse import parse_qs, urldefrag, urljoin, urlsplit
 
 import requests
 from bs4 import BeautifulSoup, Tag
@@ -205,6 +205,7 @@ def _fetch_categories(session, on_warning=None):
     soup = BeautifulSoup(resp.text, "html.parser")
     links = soup.find_all("a", class_="mt-listing-detailed-subpage-title")
     categories = []
+    seen_urls = set()
     for a in links:
         href = a.get("href", "").strip()
         if not href:
@@ -224,6 +225,10 @@ def _fetch_categories(session, on_warning=None):
             if on_warning:
                 on_warning(f"Skipping category '{title}': {exc}")
             continue
+        page_url = urldefrag(url).url
+        if page_url in seen_urls:
+            continue
+        seen_urls.add(page_url)
         categories.append({"title": title, "url": url})
     if not categories and on_warning:
         on_warning(

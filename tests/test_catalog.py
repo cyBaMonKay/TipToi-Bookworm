@@ -506,6 +506,32 @@ class CatalogWarningTests(unittest.TestCase):
         self.assertEqual(len(products), 1)
         self.assertEqual(warnings, [])
 
+    def test_fetches_each_resolved_category_page_once_and_preserves_catalog_order(self):
+        from bookworm import catalog as catalog_module
+
+        url = "https://service.ravensburger.de/books"
+        transport = ScriptedTransport({
+            catalog_module.CATALOG_URL: payload_route(
+                b'<a class="mt-listing-detailed-subpage-title" href="/books" title="Books">A</a>'
+                b'<a class="mt-listing-detailed-subpage-title" href="/books?page=2" title="More">B</a>'
+                b'<a class="mt-listing-detailed-subpage-title" '
+                b'href="https://service.ravensburger.de/books" title="Alias">C</a>'
+                b'<a class="mt-listing-detailed-subpage-title" href="/books#top" title="Top">D</a>'
+            ),
+            url: payload_route(b'<a href="/first.gme">First</a>'),
+            f"{url}?page=2": payload_route(b'<a href="/second.gme">Second</a>'),
+        })
+        progress = []
+
+        with patch("requests.adapters.HTTPAdapter.send", new=transport.send):
+            products = catalog_module.fetch_catalog(
+                on_progress=lambda current, total: progress.append((current, total)),
+            )
+
+        self.assertCountEqual(transport.calls, [catalog_module.CATALOG_URL, url, f"{url}?page=2"])
+        self.assertEqual([product["title"] for product in products], ["Books", "More"])
+        self.assertEqual(progress, [(1, 2), (2, 2)])
+
     def test_skips_category_whose_page_redirects_to_malformed_url(self):
         from bookworm import catalog as catalog_module
 

@@ -4,7 +4,7 @@ A command-line tool to search the official Ravensburger catalog and download Tip
 
 ## How it works
 
-The program loads the product catalog from the [Ravensburger TipToi audio files page](https://service.ravensburger.de/tiptoi%C2%AE/tiptoi%C2%AE_Audiodateien), then lets you search by product name or article number. Choose a result and confirm to download its audio file to the current working directory.
+The program loads the product catalog from the [Ravensburger TipToi audio files page](https://service.ravensburger.de/tiptoi%C2%AE/tiptoi%C2%AE_Audiodateien), then lets you search by product name or article number. If multiple links point to the same category page, the program loads it once and keeps the first title. Choose a result and confirm to download its audio file to the current working directory.
 
 Downloads use HTTPS and are restricted to Ravensburger domains (`ravensburger.cloud`, `ravensburger.de`, and `ravensburger.info`), including their subdomains. Redirects are checked against the same restriction. The catalog pages are loaded under the same rules: category links on other hosts or without HTTPS are skipped with a warning, and redirects are checked before they are followed.
 
